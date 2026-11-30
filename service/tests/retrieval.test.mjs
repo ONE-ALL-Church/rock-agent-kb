@@ -1508,6 +1508,33 @@ test("search applies eligibility before limiting ranked candidates", async () =>
   }
 });
 
+test("winner-only FTS snippets preserve the matching passage for compact and full search", async () => {
+  const mf = await buildWorker();
+  try {
+    const db = await mf.getD1Database("KB_DB");
+    const id = "claim:snippet-probe";
+    const body = "Introductory material. ".repeat(100) + "Distinctive snippetprobe evidence at the end.";
+    await db.prepare(`INSERT INTO search_rows
+      (id,kind,title,body,path,claim_tier,claim_tier_rank,payload_json)
+      VALUES (?, 'claim', 'Reference', ?, 'claims/reference', 'source_backed', 1, '{}')`).bind(id, body).run();
+    // The FTS rowid is internal to this index, not the rowid of the source table.
+    await db.prepare(`INSERT INTO search_rows_fts(rowid,id,title,body,concept)
+      VALUES (987654, ?, 'Reference', ?, '')`).bind(id, body).run();
+    const expected = await db.prepare(`SELECT snippet(search_rows_fts, 2, '', '', '...', 28) AS snippet
+      FROM search_rows_fts WHERE search_rows_fts MATCH 'snippetprobe*'`).first("snippet");
+    assert.match(expected, /snippetprobe/);
+    for (const detail of ["compact", "full"]) {
+      const response = await mf.dispatchFetch(`https://kb.example.test/search?q=snippetprobe&limit=1&detail=${detail}`);
+      const result = (await response.json()).results[0];
+      assert.equal(result.id, id);
+      assert.equal(result.snippet, expected);
+      assert.equal("fts_rowid" in result, false);
+    }
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("recipe routes and MCP tools return the structured recipe", async () => {
   const mf = await buildWorker();
   try {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -52,6 +53,9 @@ def evaluate_service(
     timeout: float = 20.0,
     concurrency: int = 6,
     target_rank: int = 2,
+    *,
+    rows: list[dict[str, Any]] | None = None,
+    retry_timeout: bool = True,
 ) -> ServiceEvalResult:
     base = base_url.rstrip("/")
     evaluated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -63,7 +67,8 @@ def evaluate_service(
         if retrieval_projection in {"canonical", "canonical-canary"}
         else {}
     )
-    rows = list(read_jsonl(EVALUATION_SET_PATH))
+    if rows is None:
+        rows = list(read_jsonl(EVALUATION_SET_PATH))
     worker_count = max(1, min(concurrency, len(rows) or 1))
     max_allowed_rank = max(1, min(target_rank, limit))
     with ThreadPoolExecutor(max_workers=worker_count) as executor:
@@ -76,6 +81,7 @@ def evaluate_service(
                     timeout,
                     max_allowed_rank,
                     result_aliases=result_aliases,
+                    retry_timeout=retry_timeout,
                 ),
                 rows,
             )
@@ -101,6 +107,7 @@ def evaluate_row(
     max_allowed_rank: int = 2,
     *,
     result_aliases: dict[str, str] | None = None,
+    retry_timeout: bool = True,
 ) -> dict[str, Any]:
     question = str(row.get("question") or "")
     expected_concept = str(row.get("concept_id") or "")
@@ -120,7 +127,8 @@ def evaluate_row(
     request_attempt_count = 0
     transport_timeout_count = 0
     try:
-        for request_attempt_count in range(1, 3):
+        max_attempts = 2 if retry_timeout else 1
+        for request_attempt_count in range(1, max_attempts + 1):
             try:
                 response = httpx.get(
                     f"{base_url}/search?{params}",
@@ -130,13 +138,17 @@ def evaluate_row(
                 break
             except httpx.TimeoutException:
                 transport_timeout_count += 1
-                if request_attempt_count == 2:
+                if request_attempt_count == max_attempts:
                     raise
         response.raise_for_status()
         payload = response.json()
-        hits = payload.get("results") or []
+        hits = payload.get("results")
+        if not isinstance(hits, list) or not all(isinstance(hit, dict) for hit in hits):
+            raise ValueError("Invalid search results")
     except Exception as exc:
         has_relevance_expectation = bool(expected_concept or row.get("expected_result_ids") or row.get("expected_result_kinds"))
+        error_response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
+        ray_id = error_response.headers.get("cf-ray", "") if error_response is not None else ""
         return {
             "id": row.get("id"),
             "question": question,
@@ -159,6 +171,8 @@ def evaluate_row(
             "retry_count": max(0, request_attempt_count - 1),
             "transport_timeout_count": transport_timeout_count,
             "error_type": evaluation_error_type(exc),
+            "http_status": error_response.status_code if error_response is not None else None,
+            "cf_ray": ray_id if re.fullmatch(r"[0-9a-fA-F]{16}(?:-[A-Z]{3})?", ray_id) else None,
             "status": "fail",
             "error": str(exc),
         }
