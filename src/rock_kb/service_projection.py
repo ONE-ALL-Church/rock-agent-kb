@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -77,6 +78,17 @@ AUTHORITY_TIER_RANK = {
 
 
 @dataclass(frozen=True)
+class DeployedProjection:
+    version: str
+    prefix: str
+    artifact_digest: str = ""
+    bucket: str = ""
+
+    def reuse_artifacts(self, digest: str, bucket: str) -> bool:
+        return bool(digest and self.prefix in ARTIFACT_SLOT_PREFIXES and self.artifact_digest == digest and self.bucket == bucket)
+
+
+@dataclass(frozen=True)
 class ServiceProjection:
     version: str
     generated_at: str
@@ -93,6 +105,7 @@ class ServiceProjection:
     canonical_shadow_knowledge_unit_count: int = 0
     canonical_shadow_artifact_count: int = 0
     canonical_shadow_dir: Path | None = None
+    artifact_digest: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -106,6 +119,7 @@ class ServiceProjection:
             "dist": str(self.dist),
             "sql_path": str(self.sql_path),
             "artifact_prefix": self.artifact_prefix,
+            "artifact_digest": self.artifact_digest,
             "active_retrieval_projection": self.active_retrieval_projection,
             "canonical_shadow_hash": self.canonical_shadow_hash,
             "canonical_shadow_search_row_count": self.canonical_shadow_search_row_count,
@@ -119,7 +133,10 @@ class ServiceProjection:
         }
 
 
-def build_service_projection(destination: Path | None = None, artifact_prefix: str | None = None) -> ServiceProjection:
+def build_service_projection(
+    destination: Path | None = None, artifact_prefix: str | None = None, *,
+    deployed: DeployedProjection | None = None, bucket: str = "",
+) -> ServiceProjection:
     dist = destination or SERVICE_DIST_DIR
     artifacts_dir = dist / "artifacts"
     previous_retrieval_documents = list(read_jsonl(dist / "retrieval-documents.jsonl")) if (dist / "retrieval-documents.jsonl").exists() else []
@@ -140,8 +157,6 @@ def build_service_projection(destination: Path | None = None, artifact_prefix: s
     version_manifest["search_projection_hash"] = rows_content_hash(search_rows)
     version_manifest["retrieval_projection_hash"] = rows_content_hash(retrieval_documents)
     version_manifest["canonical_shadow_hash"] = canonical_shadow["content_hash"]
-    version = sha256_text(json.dumps(version_manifest, sort_keys=True, ensure_ascii=False))[:16]
-    resolved_artifact_prefix = artifact_prefix or f"versions/{version}"
     files = manifest.get("files") or []
     for row in files:
         public_path = str(row["path"])
@@ -171,20 +186,26 @@ def build_service_projection(destination: Path | None = None, artifact_prefix: s
     issue_summary = json.loads(issue_summary_path.read_text(encoding="utf-8")) if issue_summary_path.exists() else {}
     idea_summary_path = artifacts_dir / "agent" / "rock-idea-summary.json"
     idea_summary = json.loads(idea_summary_path.read_text(encoding="utf-8")) if idea_summary_path.exists() else {}
-    sql_text = build_d1_seed_sql(
-        version=version,
-        generated_at=generated_at,
-        search_rows=search_rows,
-        org_rows=org_rows,
-        artifact_prefix=resolved_artifact_prefix,
+    content_sql = d1_content_sql(search_rows, org_rows, canonical_shadow.get("_search_rows") or [])
+    artifact_digest = r2_artifact_digest(dist)
+    release_inputs = dict(
         rock_issue_summary=issue_summary,
         rock_idea_summary=idea_summary,
         canonical_shadow=canonical_shadow,
-        canonical_search_rows=list(
-            canonical_shadow.get("_search_rows") or []
-        ),
     )
-    (dist / "d1-seed.sql").write_text(sql_text, encoding="utf-8")
+    # Normalize only deployment arguments, never matching text inside real rows or schema.
+    normalized_release = d1_release_sql("VERSION", "RELEASE_TIME", "SLOT", "BUCKET", artifact_digest, **release_inputs)
+    version_manifest.update(
+        digest_schema="rock-kb-deploy-inputs-v1", content_sql_sha256=sha256_text(content_sql),
+        release_sql_sha256=sha256_text(normalized_release), artifact_sha256=artifact_digest,
+    )
+    version = sha256_text(json.dumps(version_manifest, sort_keys=True, ensure_ascii=False))
+    resolved_artifact_prefix = artifact_prefix or f"versions/{version}"
+    if deployed and deployed.reuse_artifacts(artifact_digest, bucket):
+        resolved_artifact_prefix = deployed.prefix
+    with (dist / "d1-seed.sql").open("w", encoding="utf-8") as handle:
+        handle.write(content_sql)
+        handle.write(d1_release_sql(version, generated_at, resolved_artifact_prefix, bucket, artifact_digest, **release_inputs))
     projection = ServiceProjection(
         version=version,
         generated_at=generated_at,
@@ -195,6 +216,7 @@ def build_service_projection(destination: Path | None = None, artifact_prefix: s
         dist=dist,
         sql_path=dist / "d1-seed.sql",
         artifact_prefix=resolved_artifact_prefix,
+        artifact_digest=artifact_digest,
         active_retrieval_projection="runtime_preserved",
         canonical_shadow_hash=str(canonical_shadow["content_hash"]),
         canonical_shadow_search_row_count=int(
@@ -1381,7 +1403,9 @@ def search_ranking_seed_sql(source_table: str) -> str:
         "search_rows": "search_ranking_rows",
         "canonical_search_rows": "canonical_search_ranking_rows",
     }[source_table]
-    template = read_text(SERVICE_DIR / "search-ranking-rows.sql")
+    template = (SERVICE_DIR / "search-ranking-rows.sql").read_text(encoding="utf-8")
+    if not template.strip():
+        raise ValueError("Missing search ranking SQL")
     return template.replace("__SOURCE_TABLE__", source_table).replace("__RANKING_TABLE__", ranking_table)
 
 
@@ -1396,25 +1420,16 @@ def build_d1_seed_sql(
     canonical_shadow: dict[str, Any] | None = None,
     canonical_search_rows: list[dict[str, Any]] | None = None,
 ) -> str:
-    resolved_artifact_prefix = artifact_prefix or f"versions/{version}"
+    return d1_content_sql(search_rows, org_rows, canonical_search_rows or []) + d1_release_sql(
+        version, generated_at, artifact_prefix or f"versions/{version}", "", "",
+        rock_issue_summary=rock_issue_summary, rock_idea_summary=rock_idea_summary, canonical_shadow=canonical_shadow,
+    )
+
+
+def d1_content_sql(search_rows: list[dict[str, Any]], org_rows: list[dict[str, Any]], canonical_search_rows: list[dict[str, Any]]) -> str:
     relationship_rows = list(read_jsonl(REPO_ROOT / "agent" / "rock-idea-relationships.jsonl"))
     lines = [
-        "CREATE TABLE IF NOT EXISTS kb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-        """CREATE TABLE IF NOT EXISTS mcp_transport_events_v1 (
-  day TEXT NOT NULL,
-  projection_version TEXT NOT NULL,
-  endpoint TEXT NOT NULL,
-  protocol_generation TEXT NOT NULL,
-  operation_category TEXT NOT NULL,
-  cohort TEXT NOT NULL,
-  http_status INTEGER NOT NULL,
-  error_code TEXT NOT NULL,
-  latency_bucket TEXT NOT NULL,
-  response_size_bucket TEXT NOT NULL,
-  response_size_basis TEXT NOT NULL,
-  count INTEGER NOT NULL,
-  PRIMARY KEY(day, projection_version, endpoint, protocol_generation, operation_category, cohort, http_status, error_code, latency_bucket, response_size_bucket, response_size_basis)
-);""",
+        (SERVICE_DIR / "src" / "telemetry-schema.sql").read_text(encoding="utf-8"),
         """CREATE TABLE IF NOT EXISTS canonical_projection_history_v1 (
   projection_version TEXT NOT NULL,
   generated_at TEXT NOT NULL,
@@ -1836,6 +1851,15 @@ def build_d1_seed_sql(
             search_ranking_seed_sql("canonical_search_rows"),
         ]
     )
+    return "\n".join(lines) + "\n"
+
+
+def d1_release_sql(
+    version: str, generated_at: str, resolved_artifact_prefix: str, bucket: str, artifact_digest: str, *,
+    rock_issue_summary: dict[str, Any] | None, rock_idea_summary: dict[str, Any] | None,
+    canonical_shadow: dict[str, Any] | None,
+) -> str:
+    lines: list[str] = []
     metadata = [
         ("current_version", version),
         ("generated_at", generated_at),
@@ -1981,6 +2005,9 @@ def build_d1_seed_sql(
                 ");",
             ]
         )
+    # Publish proof last, after all immutable tables, ranking SQL and history writes.
+    receipt = json.dumps({"version": version, "prefix": resolved_artifact_prefix, "bucket": bucket, "artifacts": artifact_digest}, sort_keys=True)
+    lines.append("INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('projection_receipt_v1', " + sql_string(receipt) + ");")
     return "\n".join(lines) + "\n"
 
 
@@ -1992,24 +2019,35 @@ def deploy_service_projection(
     database: str | None = None,
     base_url: str | None = None,
 ) -> dict[str, Any]:
-    target_artifact_prefix = None
-    if apply:
-        target_artifact_prefix = select_deploy_artifact_prefix(
-            base_url=base_url or os.getenv("ROCK_KB_BASE_URL", ""),
-            override=os.getenv("ROCK_KB_ARTIFACT_PREFIX", ""),
-        )
-    projection = build_service_projection(artifact_prefix=target_artifact_prefix)
-    result = projection.as_dict()
-    result["applied"] = False
     if not apply:
+        result = build_service_projection().as_dict()
+        result["applied"] = False
         result["next_commands"] = [
             "Set ROCK_KB_BASE_URL to the current hosted service URL.",
             f"uv run kb deploy-service --apply{f' --env {env}' if env else ''} --database {database or '<database-name>'} --bucket {bucket or '<bucket-name>'}",
         ]
         return result
-    apply_projection_to_cloudflare(projection, env=env, bucket=bucket, database=database)
-    result["applied"] = True
-    return result
+    bucket_name = bucket or "rock-agent-kb-artifacts"
+    deployed, target = deployment_preflight(
+        base_url=base_url or os.getenv("ROCK_KB_BASE_URL", ""), override=os.getenv("ROCK_KB_ARTIFACT_PREFIX", ""),
+        database=database or "rock-agent-kb", env=env,
+    )
+    projection = build_service_projection(artifact_prefix=target, deployed=deployed, bucket=bucket_name)
+    install_telemetry_schema(database or "rock-agent-kb", env, has_meta=deployed is not None)
+    actions = apply_projection_to_cloudflare(projection, env=env, bucket=bucket_name, database=database, deployed=deployed)
+    return {**projection.as_dict(), "applied": True, **actions}
+
+
+def install_telemetry_schema(database: str, env: str | None, *, has_meta: bool) -> None:
+    # Install before Worker activation, including releases that skip the content seed.
+    if has_meta and read_d1_rows(database, env, "SELECT 1 FROM kb_meta WHERE key='telemetry_schema_ready_v2' AND value='1'"):
+        return
+    columns = read_d1_rows(database, env, "PRAGMA table_info(outcome_events_v1)")
+    command = ["npx", "wrangler", "d1", "execute", database, "--remote", "--yes"]
+    env_args = ["--env", env] if env else []
+    if columns and not any(row["name"] == "retrieval_projection" for row in columns):
+        run([*command, "--command", "ALTER TABLE outcome_events_v1 ADD COLUMN retrieval_projection TEXT NOT NULL DEFAULT 'legacy'", *env_args], cwd=SERVICE_DIR)
+    run([*command, "--file", str(SERVICE_DIR / "src" / "telemetry-schema.sql"), *env_args], cwd=SERVICE_DIR)
 
 
 def retrieval_projection_switch_sql(projection: str) -> str:
@@ -2185,40 +2223,72 @@ def apply_projection_to_cloudflare(
     env: str | None,
     bucket: str | None,
     database: str | None,
-) -> None:
+    deployed: DeployedProjection | None = None,
+) -> dict[str, bool]:
     validate_slot_artifact_prefix(projection.artifact_prefix)
     env_args = ["--env", env] if env else []
     bucket_name = bucket or "rock-agent-kb-artifacts"
-    upload_artifacts_to_r2(projection=projection, bucket_name=bucket_name, env_args=env_args)
-    upload_canonical_shadow_to_r2(
-        projection=projection,
-        bucket_name=bucket_name,
-        env_args=env_args,
-    )
+    reuse = deployed is not None and deployed.reuse_artifacts(projection.artifact_digest, bucket_name)
+    if deployed and reuse != (projection.artifact_prefix == deployed.prefix):
+        raise RuntimeError("Upload plan does not match the active artifact slot")
+    if not reuse:
+        upload_artifacts_to_r2(projection=projection, bucket_name=bucket_name, env_args=env_args)
+        upload_canonical_shadow_to_r2(projection=projection, bucket_name=bucket_name, env_args=env_args)
     run(["npx", "wrangler", "deploy", *env_args], cwd=SERVICE_DIR)
-    d1_target = database or "rock-agent-kb"
-    run(["npx", "wrangler", "d1", "execute", d1_target, "--remote", "--file", str(projection.sql_path), "--yes", *env_args], cwd=SERVICE_DIR)
+    seed = not (reuse and deployed.version == projection.version)
+    if seed:
+        d1_target = database or "rock-agent-kb"
+        run(["npx", "wrangler", "d1", "execute", d1_target, "--remote", "--file", str(projection.sql_path), "--yes", *env_args], cwd=SERVICE_DIR)
+    return {"worker_deployed": True, "d1_seed_applied": seed, "artifacts_uploaded": not reuse}
 
 
-def select_deploy_artifact_prefix(*, base_url: str, override: str = "") -> str:
+def read_d1_rows(database: str, env: str | None, sql: str) -> list[dict[str, Any]]:
+    command = ["npx", "wrangler", "d1", "execute", database, "--remote", "--command", sql, "--json"]
+    if env:
+        command.extend(["--env", env])
+    response = subprocess.run(command, cwd=SERVICE_DIR, check=True, capture_output=True, text=True)
+    payload = json.loads(response.stdout)
+    if not (isinstance(payload, list) and len(payload) == 1 and isinstance(payload[0], dict)
+            and payload[0].get("success") is True and isinstance(payload[0].get("results"), list)):
+        raise RuntimeError("D1 projection preflight did not return a successful result")
+    return payload[0]["results"]
+
+
+def deployment_preflight(*, base_url: str, override: str, database: str, env: str | None) -> tuple[DeployedProjection | None, str]:
     if override:
-        return validate_slot_artifact_prefix(override)
+        override = validate_slot_artifact_prefix(override)
     if not base_url:
-        raise RuntimeError(
-            "ROCK_KB_BASE_URL is required for a fail-safe deployment. "
-            "For a first deployment, explicitly set ROCK_KB_ARTIFACT_PREFIX=slots/a."
-        )
+        if override and not read_d1_rows(database, env, "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' LIMIT 1"):
+            return None, override
+        raise RuntimeError("ROCK_KB_BASE_URL is required except for explicit bootstrap of an empty D1 database")
     health = request_json(f"{base_url.rstrip('/')}/health")
     if health.get("status") != "ok":
         raise RuntimeError("The current Rock KB service did not return a healthy deployment status.")
-    active = str(health.get("artifact_prefix") or "").rstrip("/")
-    if not active or active.startswith("versions/"):
-        return ARTIFACT_SLOT_PREFIXES[0]
-    if active == ARTIFACT_SLOT_PREFIXES[0]:
-        return ARTIFACT_SLOT_PREFIXES[1]
-    if active == ARTIFACT_SLOT_PREFIXES[1]:
-        return ARTIFACT_SLOT_PREFIXES[0]
-    raise RuntimeError(f"Unsupported active artifact prefix: {active}")
+    rows = read_d1_rows(database, env, "SELECT key, value FROM kb_meta WHERE key IN ('current_version','artifact_prefix','projection_receipt_v1')")
+    meta = {row["key"]: row["value"] for row in rows}
+    version = meta.get("current_version")
+    if not version or version == "unknown" or version != health.get("version"):
+        raise RuntimeError("D1 projection version is missing or disagrees with hosted health")
+    active = meta.get("artifact_prefix", f"versions/{version}")
+    if active != health.get("artifact_prefix"):
+        raise RuntimeError("D1 artifact prefix disagrees with hosted health")
+    if active not in ARTIFACT_SLOT_PREFIXES and active != f"versions/{version}":
+        raise RuntimeError("Unsupported active artifact prefix")
+    target = "slots/b" if active == "slots/a" else "slots/a"
+    if override and target != override:
+        raise RuntimeError("Explicit artifact prefix is not the inactive slot")
+
+    deployed = DeployedProjection(version, active)
+    if "projection_receipt_v1" in meta:
+        receipt = json.loads(meta["projection_receipt_v1"])
+        if not isinstance(receipt, dict):
+            raise RuntimeError("Invalid D1 projection receipt")
+        # Older rollback seeds overwrite current_version and prefix but can leave other kb_meta keys behind.
+        if receipt.get("version") == version and receipt.get("prefix") == active:
+            if not re.fullmatch(r"[0-9a-f]{64}", version) or not re.fullmatch(r"[0-9a-f]{64}", receipt.get("artifacts", "")):
+                raise RuntimeError("Invalid digest in active D1 projection receipt")
+            deployed = DeployedProjection(version, active, receipt["artifacts"], receipt["bucket"])
+    return deployed, target
 
 
 def validate_slot_artifact_prefix(prefix: str) -> str:
@@ -2256,9 +2326,26 @@ def artifact_shard_for_path(path: str) -> str:
     return sha256_text(path)[:ARTIFACT_SHARD_PREFIX_LENGTH]
 
 
+def shard_upload_files(directory: Path) -> list[Path]:
+    return sorted(path for path in directory.rglob("*") if path.is_file())
+
+
+def shadow_upload_files(directory: Path) -> list[Path]:
+    return [path for path in shard_upload_files(directory) if path.name == "manifest.json" or path.name.endswith(".jsonl.gz")]
+
+
+def r2_artifact_digest(dist: Path) -> str:
+    files = [*shard_upload_files(dist / "artifact-shards"), *shadow_upload_files(dist / SERVICE_CANONICAL_SHADOW_RELATIVE_DIR)]
+    entries = []
+    for path in files:
+        with path.open("rb") as handle:
+            entries.append((path.relative_to(dist).as_posix(), hashlib.file_digest(handle, "sha256").hexdigest()))
+    return sha256_text(json.dumps(entries, separators=(",", ":")))
+
+
 def upload_artifacts_to_r2(*, projection: ServiceProjection, bucket_name: str, env_args: list[str]) -> None:
     shard_dir = projection.dist / "artifact-shards"
-    paths = sorted(path for path in shard_dir.rglob("*") if path.is_file())
+    paths = shard_upload_files(shard_dir)
     total = len(paths)
     workers = max(1, int(os.getenv("ROCK_KB_R2_UPLOAD_WORKERS", "8")))
     print(f"Uploading {total} R2 artifact shards with {workers} workers.", flush=True)
@@ -2288,15 +2375,7 @@ def upload_canonical_shadow_to_r2(
     shadow_dir = projection.canonical_shadow_dir
     if shadow_dir is None or not shadow_dir.exists():
         return
-    paths = sorted(
-        path
-        for path in shadow_dir.rglob("*")
-        if path.is_file()
-        and (
-            path.name == "manifest.json"
-            or path.name.endswith(".jsonl.gz")
-        )
-    )
+    paths = shadow_upload_files(shadow_dir)
     print(
         f"Uploading {len(paths)} canonical shadow artifacts.",
         flush=True,

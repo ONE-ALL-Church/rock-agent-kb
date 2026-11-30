@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { performance } from "node:perf_hooks";
 import { Miniflare } from "miniflare";
+import { installTelemetryFixture } from "./telemetry-fixture.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const limit = Number(args.limit || 5);
@@ -146,8 +147,8 @@ async function runSearchCase(mf, name, evaluation, resultLimit) {
 }
 
 async function initializeDatabase(db) {
+  await installTelemetryFixture(db);
   const statements = [
-    "CREATE TABLE kb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "INSERT INTO kb_meta (key, value) VALUES ('current_version', 'canonical-shadow')",
     `CREATE TABLE search_rows (
       id TEXT PRIMARY KEY,

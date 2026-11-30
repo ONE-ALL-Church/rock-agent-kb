@@ -50,9 +50,12 @@ def test_first_hosted_smoke_precedes_all_probes_and_cannot_skip_or_retry():
     assert '"${ROCK_KB_BASE_URL}/skill/manifest.json"' in remaining
 
 
-def test_failed_first_smoke_retains_only_the_sanitized_report():
+def test_first_smoke_checks_release_identity_and_retains_only_the_sanitized_report():
     steps = yaml.safe_load(deploy_workflow())["jobs"]["deploy-service"]["steps"]
-    upload = next(step for step in steps if step.get("name") == "Retain failed first smoke diagnostics")
+    smoke = next(step for step in steps if step.get("id") == "first_smoke")
+    assert "service/dist/projection.json" in smoke["run"] and "$built[0].canonical_shadow_hash" in smoke["run"]
+    upload = next(step for step in steps if step.get("name") == "Retain first smoke evidence")
+    assert "steps.first_smoke.outcome == 'success'" in upload["if"]
     assert "steps.first_smoke.outcome == 'failure'" in upload["if"]
     assert upload["with"]["path"] == "${{ runner.temp }}/hosted-evaluation.json"
     assert upload["with"]["retention-days"] == 7
