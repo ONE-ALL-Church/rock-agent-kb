@@ -1430,6 +1430,7 @@ def d1_content_sql(search_rows: list[dict[str, Any]], org_rows: list[dict[str, A
     relationship_rows = list(read_jsonl(REPO_ROOT / "agent" / "rock-idea-relationships.jsonl"))
     lines = [
         (SERVICE_DIR / "src" / "telemetry-schema.sql").read_text(encoding="utf-8"),
+        "DELETE FROM kb_meta WHERE key = 'projection_receipt_v1';",
         """CREATE TABLE IF NOT EXISTS canonical_projection_history_v1 (
   projection_version TEXT NOT NULL,
   generated_at TEXT NOT NULL,
@@ -2235,7 +2236,7 @@ def apply_projection_to_cloudflare(
         upload_artifacts_to_r2(projection=projection, bucket_name=bucket_name, env_args=env_args)
         upload_canonical_shadow_to_r2(projection=projection, bucket_name=bucket_name, env_args=env_args)
     run(["npx", "wrangler", "deploy", *env_args], cwd=SERVICE_DIR)
-    seed = not (reuse and deployed.version == projection.version)
+    seed = not (deployed is not None and reuse and deployed.version == projection.version)
     if seed:
         d1_target = database or "rock-agent-kb"
         run(["npx", "wrangler", "d1", "execute", d1_target, "--remote", "--file", str(projection.sql_path), "--yes", *env_args], cwd=SERVICE_DIR)

@@ -1467,6 +1467,29 @@ def test_explicit_bootstrap_requires_empty_target(local_deployer):
     assert not commands
 
 
+@pytest.mark.parametrize("payload", [[], {"success": True}, [{"success": False, "results": []}], [{"success": True}]])
+def test_failed_d1_read_is_not_evidence_of_an_empty_target(monkeypatch, payload):
+    def read(command, **kwargs):
+        assert "--remote" in command and "--json" in command and kwargs["check"] is True
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload))
+
+    monkeypatch.setattr(subprocess, "run", read)
+    with pytest.raises(RuntimeError, match="successful result"):
+        service_projection.deployment_preflight(base_url="", override="slots/a", database="test", env="test")
+
+
+def test_interrupted_seed_without_final_receipt_cannot_authorize_reuse(local_deployer):
+    deploy, db, _ = local_deployer
+    first = deploy()
+    sql = Path(first["sql_path"]).read_text()
+    prefix, completion = sql.rsplit("INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('projection_receipt_v1'", 1)
+    assert completion.strip().endswith(");")
+    db.executescript(prefix)
+    assert not db.execute("SELECT 1 FROM kb_meta WHERE key='projection_receipt_v1'").fetchone()
+    retry = deploy()
+    assert retry["d1_seed_applied"] and retry["artifacts_uploaded"]
+
+
 def test_configure_bounded_artifact_retention_preserves_other_rules(monkeypatch):
     calls = []
     multipart_rule = {
