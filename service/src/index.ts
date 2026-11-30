@@ -73,10 +73,12 @@ type RetrievalProjection = ActiveRetrievalProjection | "canonical-canary";
 
 type RetrievalTables = {
   rows: "search_rows" | "canonical_search_rows";
+  rankingRows: "search_ranking_rows" | "canonical_search_ranking_rows";
   concepts: "search_row_concepts" | "canonical_search_row_concepts";
   aliases: "search_row_aliases" | "canonical_search_row_aliases";
   fts: "search_rows_fts" | "canonical_search_rows_fts";
 };
+type CandidateTable = RetrievalTables["rows"] | RetrievalTables["rankingRows"];
 
 type ContributionRow = {
   schema?: unknown;
@@ -310,18 +312,21 @@ const RETRIEVAL_PROJECTIONS = new Set<RetrievalProjection>([
 const RETRIEVAL_TABLES: Record<RetrievalProjection, RetrievalTables> = {
   legacy: {
     rows: "search_rows",
+    rankingRows: "search_ranking_rows",
     concepts: "search_row_concepts",
     aliases: "search_row_aliases",
     fts: "search_rows_fts",
   },
   canonical: {
     rows: "canonical_search_rows",
+    rankingRows: "canonical_search_ranking_rows",
     concepts: "canonical_search_row_concepts",
     aliases: "canonical_search_row_aliases",
     fts: "canonical_search_rows_fts",
   },
   "canonical-canary": {
     rows: "canonical_search_rows",
+    rankingRows: "canonical_search_ranking_rows",
     concepts: "canonical_search_row_concepts",
     aliases: "canonical_search_row_aliases",
     fts: "canonical_search_rows_fts",
@@ -902,11 +907,11 @@ async function search(
   const candidateLimit = Math.max(limit * 25, 200);
   const tables = RETRIEVAL_TABLES[retrievalProjection];
   // Keep FTS first so it can deliver BM25 order before the eligible-candidate limit.
-  const result = await env.KB_DB.prepare(
+  const findCandidates = (source: CandidateTable) => env.KB_DB.prepare(
     `SELECT r.*, f.rank AS rank,
             snippet(${tables.fts}, 2, '', '', '...', 28) AS snippet
      FROM ${tables.fts} f
-     CROSS JOIN ${tables.rows} r ON r.id = f.id
+     CROSS JOIN ${source} r ON r.id = f.id
      WHERE ${tables.fts} MATCH ?
        AND (
          r.claim_tier_rank >= ?
@@ -928,7 +933,17 @@ async function search(
     includeRockIssues,
     includeRockIdeas,
     candidateLimit,
-  ).all<SearchRow & { rank?: number }>();
+  ).all<SearchRow>();
+  let source: CandidateTable = tables.rankingRows;
+  let result: D1Result<SearchRow>;
+  try {
+    result = await findCandidates(source);
+  } catch (error) {
+    // A rollback or a code-first rollout may still have the previous D1 schema.
+    if (!String(error).includes(`no such table: ${tables.rankingRows}`)) throw error;
+    source = tables.rows;
+    result = await findCandidates(source);
+  }
   const rowsById = new Map<string, SearchRow & { rank?: number }>();
   for (const row of result.results || []) {
     rowsById.set(row.id, row);
@@ -939,7 +954,7 @@ async function search(
         env,
         query,
         minRank,
-        retrievalProjection,
+        source,
       )
     ) {
       rowsById.set(row.id, row);
@@ -949,7 +964,7 @@ async function search(
         env,
         query,
         minRank,
-        retrievalProjection,
+        source,
       )
     ) {
       rowsById.set(row.id, row);
@@ -961,7 +976,7 @@ async function search(
       env,
       query,
       0,
-      retrievalProjection,
+      source,
     );
     for (const row of exactRows) {
       rowsById.set(row.id, row);
@@ -981,7 +996,7 @@ async function search(
         env,
         query,
         0,
-        retrievalProjection,
+        source,
       )
     ) {
       rowsById.set(row.id, row);
@@ -1004,17 +1019,35 @@ async function search(
     seenResultGroups.add(group);
     return true;
   });
-  const selected = collapsed
-    .slice(0, limit)
-    .map((item) => {
-      const options = { debug, intent, rockVersion };
-      return full ? publicResultRow(item.row, item.signals, options) : publicSearchRow(item.row, item.signals, options);
-    });
+  const winners = collapsed.slice(0, limit);
+  const payloads = full && source === tables.rankingRows && winners.length
+    ? await searchResultPayloads(env, tables.rows, winners.map(({ row }) => row.id))
+    : null;
+  const selected = winners.map((item) => {
+    const options = { debug, intent, rockVersion };
+    const row = payloads ? { ...item.row, payload_json: payloads.get(item.row.id) } : item.row;
+    return full ? publicResultRow(row, item.signals, options) : publicSearchRow(row, item.signals, options);
+  });
   if (retrievalProjection === "legacy") return selected;
   return selected.map((row) => ({
     ...row,
     retrieval_projection: retrievalProjection,
   }));
+}
+
+async function searchResultPayloads(
+  env: ServiceEnv,
+  table: RetrievalTables["rows"],
+  ids: string[],
+): Promise<Map<string, string>> {
+  const result = await env.KB_DB.prepare(
+    `SELECT id, payload_json FROM ${table} WHERE id IN (${ids.map(() => "?").join(", ")})`,
+  ).bind(...ids).all<{ id: string; payload_json: string }>();
+  const payloads = new Map(result.results.map(({ id, payload_json }) => [id, payload_json]));
+  if (payloads.size !== ids.length) {
+    throw new PublicRequestError(503, "search_projection_changed", "Search projection changed during retrieval");
+  }
+  return payloads;
 }
 
 function searchResultGroup(row: SearchRow): string {
@@ -1106,16 +1139,15 @@ async function exactConceptRows(
   env: ServiceEnv,
   query: string,
   minRank: number,
-  retrievalProjection: RetrievalProjection = "legacy",
+  source: CandidateTable,
 ): Promise<Array<SearchRow & { rank?: number }>> {
   const queryTerms = new Set(searchTerms(query));
   if (!queryTerms.size || !hasConceptNavigationIntent(query)) {
     return [];
   }
-  const tables = RETRIEVAL_TABLES[retrievalProjection];
   const result = await env.KB_DB.prepare(
     `SELECT *
-     FROM ${tables.rows}
+     FROM ${source}
      WHERE kind IN ('concept', 'answer') AND claim_tier_rank >= ?`
   ).bind(minRank).all<SearchRow>();
   const rows = result.results || [];
@@ -1133,17 +1165,16 @@ async function exactRockIssueRows(
   env: ServiceEnv,
   query: string,
   minRank: number,
-  retrievalProjection: RetrievalProjection = "legacy",
+  source: CandidateTable,
 ): Promise<Array<SearchRow & { rank?: number }>> {
   const issueId = extractRockIssueIdFromQuery(query);
   if (!issueId) return [];
   const locationId = issueId.replace(/^rock_issue:/, "");
-  const tables = RETRIEVAL_TABLES[retrievalProjection];
   const row = await env.KB_DB.prepare(
     `SELECT r.*
      FROM rock_issue_locations l
      JOIN rock_issues i ON i.issue_id = l.issue_id
-     JOIN ${tables.rows} r ON r.id = i.issue_id
+     JOIN ${source} r ON r.id = i.issue_id
      WHERE l.location_id = ? AND r.claim_tier_rank >= ?
      LIMIT 1`,
   ).bind(locationId, minRank).first<SearchRow>();
@@ -1154,14 +1185,13 @@ async function exactRockIdeaRows(
   env: ServiceEnv,
   query: string,
   minRank: number,
-  retrievalProjection: RetrievalProjection = "legacy",
+  source: CandidateTable,
 ): Promise<Array<SearchRow & { rank?: number }>> {
   const ideaId = extractRockIdeaIdFromQuery(query);
   if (!ideaId) return [];
-  const tables = RETRIEVAL_TABLES[retrievalProjection];
   const row = await env.KB_DB.prepare(
     `SELECT *
-     FROM ${tables.rows}
+     FROM ${source}
      WHERE id = ? AND kind = 'rock_idea' AND claim_tier_rank >= ?
      LIMIT 1`,
   ).bind(ideaId, minRank).first<SearchRow>();
@@ -1191,15 +1221,14 @@ async function exactModelMapRows(
   env: ServiceEnv,
   query: string,
   minRank: number,
-  retrievalProjection: RetrievalProjection = "legacy",
+  source: CandidateTable,
 ): Promise<Array<SearchRow & { rank?: number }>> {
   if (!hasExplicitModelMapIntent(query) || !normalizeModelLookup(query)) {
     return [];
   }
-  const tables = RETRIEVAL_TABLES[retrievalProjection];
   const result = await env.KB_DB.prepare(
     `SELECT *
-     FROM ${tables.rows}
+     FROM ${source}
      WHERE kind = 'model_map' AND claim_tier_rank >= ?`
   ).bind(minRank).all<SearchRow>();
   return (result.results || [])
@@ -7120,7 +7149,6 @@ function publicSearchRow(
   signals: JsonRecord = {},
   options: SearchResponseOptions = {},
 ): JsonRecord {
-  const payload = parsePayload(row);
   const result: JsonRecord = {
     id: row.id,
     kind: row.kind,
