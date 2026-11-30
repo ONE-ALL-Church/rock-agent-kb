@@ -32,7 +32,8 @@ async function runVariants(rowsByVariant, evaluationRows, endpointRows, resultLi
   const states = {};
   try {
     for (const name of variantNames) {
-      states[name] = await prepareVariant(name, rowsByVariant[name], artifactRoot);
+      const useRankingRows = name !== "baseline" || args["compare-ranking-storage"] !== "true";
+      states[name] = await prepareVariant(name, rowsByVariant[name], artifactRoot, useRankingRows);
     }
 
     process.stderr.write(
@@ -81,7 +82,7 @@ async function runVariants(rowsByVariant, evaluationRows, endpointRows, resultLi
   }
 }
 
-async function prepareVariant(name, rows, artifactRoot) {
+async function prepareVariant(name, rows, artifactRoot, useRankingRows) {
   const started = performance.now();
   process.stderr.write(`[canonical-shadow] ${name}: loading ${rows.length} rows\n`);
   const mf = new Miniflare({
@@ -98,6 +99,14 @@ async function prepareVariant(name, rows, artifactRoot) {
     const db = await mf.getD1Database("KB_DB");
     await initializeDatabase(db);
     await insertRows(db, rows);
+    if (useRankingRows) {
+      const sql = fs.readFileSync("search-ranking-rows.sql", "utf8")
+        .replaceAll("__SOURCE_TABLE__", "search_rows")
+        .replaceAll("__RANKING_TABLE__", "search_ranking_rows");
+      for (const statement of sql.split(";").filter((value) => value.trim())) {
+        await db.prepare(statement).run();
+      }
+    }
     await insertArtifacts(mf, artifactRoot);
     const setupMs = Number((performance.now() - started).toFixed(3));
     process.stderr.write(

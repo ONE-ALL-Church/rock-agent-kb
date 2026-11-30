@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { Miniflare } from "miniflare";
@@ -1439,6 +1440,34 @@ test("search uses the declared default limit when the parameter is omitted", asy
 
     assert.equal(response.status, 200);
     assert.equal(payload.results.length, 2);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("thin ranking rows preserve compact results, signals, and expanded payloads", async () => {
+  const mf = await buildWorker();
+  try {
+    const db = await mf.getD1Database("KB_DB");
+    const marker = "display metadata is not needed to rank";
+    await db.prepare(`UPDATE search_rows
+      SET payload_json = json_set(payload_json, '$.review', ?)
+      WHERE id = 'claim:claim:abc123'`).bind(marker).run();
+    const query = "https://kb.example.test/search?q=labels&debug=true&rock_version=19.4";
+    const compactBefore = await (await mf.dispatchFetch(query)).json();
+    const fullBefore = await (await mf.dispatchFetch(query + "&detail=full")).json();
+    assert.ok(fullBefore.results.some((row) => row.payload?.review === marker));
+
+    const sql = readFileSync("search-ranking-rows.sql", "utf8")
+      .replaceAll("__SOURCE_TABLE__", "search_rows")
+      .replaceAll("__RANKING_TABLE__", "search_ranking_rows");
+    for (const statement of sql.split(";").filter((value) => value.trim())) {
+      await db.prepare(statement).run();
+    }
+    const rankRow = await db.prepare("SELECT payload_json FROM search_ranking_rows WHERE id = 'claim:claim:abc123'").first();
+    assert.equal(JSON.parse(rankRow.payload_json).review, undefined);
+    assert.deepEqual(await (await mf.dispatchFetch(query)).json(), compactBefore);
+    assert.deepEqual(await (await mf.dispatchFetch(query + "&detail=full")).json(), fullBefore);
   } finally {
     await mf.dispose();
   }

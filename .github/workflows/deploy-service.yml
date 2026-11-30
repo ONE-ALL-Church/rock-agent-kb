@@ -19,6 +19,7 @@ on:
       - "orgs/**"
       - "skills/rock-kb-agent/**"
       - "service/src/**"
+      - "service/search-ranking-rows.sql"
       - "service/package.json"
       - "service/package-lock.json"
       - "service/tsconfig.json"

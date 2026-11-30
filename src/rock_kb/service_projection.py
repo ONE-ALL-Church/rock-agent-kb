@@ -1375,6 +1375,15 @@ def load_org_registry() -> list[dict[str, Any]]:
     return rows
 
 
+def search_ranking_seed_sql(source_table: str) -> str:
+    ranking_table = {
+        "search_rows": "search_ranking_rows",
+        "canonical_search_rows": "canonical_search_ranking_rows",
+    }[source_table]
+    template = read_text(SERVICE_DIR / "search-ranking-rows.sql")
+    return template.replace("__SOURCE_TABLE__", source_table).replace("__RANKING_TABLE__", ranking_table)
+
+
 def build_d1_seed_sql(
     version: str,
     generated_at: str,
@@ -1820,6 +1829,12 @@ def build_d1_seed_sql(
             )
             + ");"
         )
+    lines.extend(
+        [
+            search_ranking_seed_sql("search_rows"),
+            search_ranking_seed_sql("canonical_search_rows"),
+        ]
+    )
     metadata = [
         ("current_version", version),
         ("generated_at", generated_at),
