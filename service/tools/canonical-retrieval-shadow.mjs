@@ -167,7 +167,7 @@ async function initializeDatabase(db) {
     )`,
     "CREATE TABLE search_row_concepts (row_id TEXT NOT NULL, concept TEXT NOT NULL, PRIMARY KEY (row_id, concept))",
     "CREATE TABLE search_row_aliases (alias_id TEXT PRIMARY KEY, canonical_id TEXT NOT NULL)",
-    "CREATE VIRTUAL TABLE search_rows_fts USING fts5(id UNINDEXED, title, body, concept, tokenize='porter')",
+    "CREATE VIRTUAL TABLE search_rows_fts USING fts5(id UNINDEXED, title, body, concept, tokenize='porter', prefix='7')",
     `CREATE TABLE rock_issues (
       issue_id TEXT PRIMARY KEY,
       github_node_id TEXT NOT NULL UNIQUE,

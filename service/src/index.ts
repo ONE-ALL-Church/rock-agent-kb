@@ -65,6 +65,7 @@ type SearchRow = {
   topics_json?: string;
   payload_json?: string;
   snippet?: string;
+  fts_rowid?: number;
   rank?: number;
 };
 
@@ -908,8 +909,7 @@ async function search(
   const tables = RETRIEVAL_TABLES[retrievalProjection];
   // Keep FTS first so it can deliver BM25 order before the eligible-candidate limit.
   const findCandidates = (source: CandidateTable) => env.KB_DB.prepare(
-    `SELECT r.*, f.rank AS rank,
-            snippet(${tables.fts}, 2, '', '', '...', 28) AS snippet
+    `SELECT r.*, f.rank AS rank, f.rowid AS fts_rowid
      FROM ${tables.fts} f
      CROSS JOIN ${source} r ON r.id = f.id
      WHERE ${tables.fts} MATCH ?
@@ -1020,13 +1020,10 @@ async function search(
     return true;
   });
   const winners = collapsed.slice(0, limit);
-  const payloads = full && source === tables.rankingRows && winners.length
-    ? await searchResultPayloads(env, tables.rows, winners.map(({ row }) => row.id))
-    : null;
+  await hydrateSearchWinners(env, tables, fts, winners.map(({ row }) => row), full && source === tables.rankingRows);
   const selected = winners.map((item) => {
     const options = { debug, intent, rockVersion };
-    const row = payloads ? { ...item.row, payload_json: payloads.get(item.row.id) } : item.row;
-    return full ? publicResultRow(row, item.signals, options) : publicSearchRow(row, item.signals, options);
+    return full ? publicResultRow(item.row, item.signals, options) : publicSearchRow(item.row, item.signals, options);
   });
   if (retrievalProjection === "legacy") return selected;
   return selected.map((row) => ({
@@ -1035,19 +1032,41 @@ async function search(
   }));
 }
 
-async function searchResultPayloads(
+async function hydrateSearchWinners(
   env: ServiceEnv,
-  table: RetrievalTables["rows"],
-  ids: string[],
-): Promise<Map<string, string>> {
-  const result = await env.KB_DB.prepare(
-    `SELECT id, payload_json FROM ${table} WHERE id IN (${ids.map(() => "?").join(", ")})`,
-  ).bind(...ids).all<{ id: string; payload_json: string }>();
-  const payloads = new Map(result.results.map(({ id, payload_json }) => [id, payload_json]));
-  if (payloads.size !== ids.length) {
-    throw new PublicRequestError(503, "search_projection_changed", "Search projection changed during retrieval");
+  tables: RetrievalTables,
+  fts: string,
+  winners: SearchRow[],
+  includePayload: boolean,
+): Promise<void> {
+  if (!winners.length) return;
+  // FTS snippets are display text, not ranking signals. Exact overrides retain their body preview.
+  const matched = winners.filter((row) => row.fts_rowid !== undefined);
+  const statements: D1PreparedStatement[] = [];
+  if (matched.length) {
+    statements.push(env.KB_DB.prepare(
+      `SELECT id, snippet(${tables.fts}, 2, '', '', '...', 28) AS snippet FROM ${tables.fts}
+       WHERE rowid IN (${matched.map(() => "?").join(",")}) AND ${tables.fts} MATCH ?`
+    ).bind(...matched.map((row) => row.fts_rowid!), fts));
   }
-  return payloads;
+  if (includePayload) {
+    statements.push(env.KB_DB.prepare(
+      `SELECT id, payload_json FROM ${tables.rows} WHERE id IN (${winners.map(() => "?").join(",")})`
+    ).bind(...winners.map((row) => row.id)));
+  }
+  if (!statements.length) return;
+  const batches = await env.KB_DB.batch<Pick<SearchRow, "id" | "snippet" | "payload_json">>(statements);
+  const hydrate = (rows: SearchRow[], batch: typeof batches[number], key: "snippet" | "payload_json") => {
+    const values = new Map(batch.results.map((r) => [r.id, r[key]]));
+    for (const row of rows) {
+      if (!values.has(row.id)) {
+        throw new PublicRequestError(503, "search_projection_changed", "Search projection changed during retrieval");
+      }
+      row[key] = values.get(row.id);
+    }
+  };
+  if (matched.length) hydrate(matched, batches[0], "snippet");
+  if (includePayload) hydrate(winners, batches[batches.length - 1], "payload_json");
 }
 
 function searchResultGroup(row: SearchRow): string {
@@ -1146,7 +1165,7 @@ async function exactConceptRows(
     return [];
   }
   const result = await env.KB_DB.prepare(
-    `SELECT *
+    `SELECT id, kind, title, concept, concepts_json
      FROM ${source}
      WHERE kind IN ('concept', 'answer') AND claim_tier_rank >= ?`
   ).bind(minRank).all<SearchRow>();
@@ -1156,9 +1175,14 @@ async function exactConceptRows(
       .filter((row) => row.kind === "concept" && conceptRowMatchesQuery(row, queryTerms))
       .map((row) => row.concept || row.id.replace(/^concept:/, ""))
   );
-  return rows
+  const ids = rows
     .filter((row) => row.kind === "concept" ? conceptRowMatchesQuery(row, queryTerms) : rowConcepts(row).some((concept) => matchedConcepts.has(concept)))
-    .map((row) => ({ ...row, rank: 0 }));
+    .map((row) => row.id);
+  if (!ids.length) return [];
+  const matched = await env.KB_DB.prepare(
+    `SELECT * FROM ${source} WHERE id IN (SELECT value FROM json_each(?))`
+  ).bind(JSON.stringify(ids)).all<SearchRow>();
+  return matched.results.map((row) => ({ ...row, rank: 0 }));
 }
 
 async function exactRockIssueRows(
@@ -4784,10 +4808,13 @@ function mcpTransportDimensionCounts(rows: JsonRecord[], field: string): JsonRec
   );
 }
 
+// Bump the key when the telemetry migration changes. Older isolates keep their own marker.
+const TELEMETRY_READY_KEY = "telemetry_schema_ready_v1";
+
 async function ensureTelemetryTables(env: ServiceEnv): Promise<void> {
   if (telemetryTablesReady) return;
   if (!telemetryTablesSetupPromise) {
-    telemetryTablesSetupPromise = createTelemetryTables(env);
+    telemetryTablesSetupPromise = initializeTelemetryTables(env);
   }
   try {
     await telemetryTablesSetupPromise;
@@ -4798,10 +4825,30 @@ async function ensureTelemetryTables(env: ServiceEnv): Promise<void> {
   }
 }
 
+async function initializeTelemetryTables(env: ServiceEnv): Promise<void> {
+  try {
+    const ready = await env.KB_DB.prepare("SELECT value FROM kb_meta WHERE key = ?")
+      .bind(TELEMETRY_READY_KEY).first<{ value: string }>();
+    if (ready?.value === "1") return;
+  } catch (error) {
+    if (!/no such table: kb_meta\b/i.test(String(error))) throw error;
+    await env.KB_DB.prepare(
+      "CREATE TABLE IF NOT EXISTS kb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    ).run();
+  }
+  await createTelemetryTables(env);
+  await env.KB_DB.prepare("INSERT OR REPLACE INTO kb_meta (key, value) VALUES (?, '1')")
+    .bind(TELEMETRY_READY_KEY).run();
+}
+
 async function ensureMcpTransportTable(env: ServiceEnv): Promise<void> {
-  if (mcpTransportTableReady) return;
+  if (telemetryTablesReady || mcpTransportTableReady) return;
   if (!mcpTransportTableSetupPromise) {
-    mcpTransportTableSetupPromise = createMcpTransportTable(env);
+    mcpTransportTableSetupPromise = env.KB_DB.prepare(
+      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'mcp_transport_events_v1'",
+    ).first().then(async (row) => {
+      if (!row) await createMcpTransportTable(env);
+    });
   }
   try {
     await mcpTransportTableSetupPromise;

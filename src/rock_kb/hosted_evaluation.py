@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -8,10 +9,12 @@ from typing import Any
 
 from .jsonl import read_jsonl
 from .paths import REPO_ROOT
-from .service_eval import EVALUATION_SET_PATH
+from .service_eval import EVALUATION_SET_PATH, evaluate_service
+from .service_quality_gate import QualityThresholds, quality_failures
 
 
 SERVICE_DIR = REPO_ROOT / "service"
+FIRST_SMOKE_CASE_COUNT = 168
 PERSISTED_METRICS = {
     "question_count",
     "available_question_count",
@@ -33,6 +36,56 @@ PERSISTED_METRICS = {
     "mean_latency_ms",
     "p95_latency_ms",
 }
+
+
+class HostedSmokeError(ValueError):
+    """A public-safe diagnostic for a smoke that could not run."""
+
+
+def first_hosted_smoke(base_url: str, *, limit: int, target_rank: int, concurrency: int) -> dict[str, Any]:
+    if (limit, target_rank, concurrency) != (5, 2, 6):
+        raise HostedSmokeError("First hosted smoke requires limit 5, target rank 2, and concurrency 6")
+    rows = list(read_jsonl(EVALUATION_SET_PATH))
+    if len(rows) != FIRST_SMOKE_CASE_COUNT:
+        raise HostedSmokeError(f"Expected {FIRST_SMOKE_CASE_COUNT} evaluation cases; found {len(rows)}")
+    ids = [row.get("id") for row in rows]
+    if not all(isinstance(case_id, str) and case_id.strip() for case_id in ids) or len(set(ids)) != len(ids):
+        raise HostedSmokeError("First hosted smoke requires unique, nonempty case IDs")
+
+    report = evaluate_service(
+        base_url, limit=limit, target_rank=target_rank, concurrency=concurrency, rows=rows, retry_timeout=False
+    ).as_dict()
+    results = report["results"]
+    if [row["id"] for row in results] != ids:
+        raise HostedSmokeError("First hosted smoke did not return the exact expected cases")
+    failures = quality_failures(report, QualityThresholds())
+    if any(row["request_attempt_count"] != 1 for row in results):
+        failures.append("Expected exactly one search attempt per case")
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", report["projection_version"]):
+        report["projection_version"] = ""
+        failures.append("Hosted projection version unavailable")
+    if report["retrieval_projection"] not in {"canonical", "legacy"}:
+        report["retrieval_projection"] = ""
+        failures.append("Active hosted reader unavailable")
+    if failures:
+        report["status"] = "fail"
+    report.update(failures=failures, expected_case_count=FIRST_SMOKE_CASE_COUNT, concurrency=concurrency)
+
+    # Keep case coverage for the recorder, but never retain queries, hits, or exception text.
+    report["results"] = [
+        {
+            key: row[key]
+            for key in (
+                "id", "status", "availability_status", "failure_category", "error_type", "http_status", "cf_ray",
+                "latency_ms", "request_attempt_count", "hit_count", "relevant_rank", "max_allowed_rank",
+                "expected_concept_rank", "expected_result_id_rank", "expected_result_kind_rank",
+                "forbidden_result_id_rank", "forbidden_max_rank", "duplicate_count", "authority_passed", "expect_no_results",
+            )
+            if key in row
+        }
+        for row in results
+    ]
+    return report
 
 
 def hosted_evaluation_record(report: dict[str, Any]) -> dict[str, Any]:

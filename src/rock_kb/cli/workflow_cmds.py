@@ -111,18 +111,29 @@ def eval_service_command(
     limit: int = typer.Option(5, "--limit", min=1, max=20, help="Search hits to inspect per evaluation question."),
     target_rank: int = typer.Option(2, "--target-rank", min=1, max=20, help="Expected concept must appear at or above this result rank."),
     concurrency: int = typer.Option(6, "--concurrency", min=1, max=25, help="Concurrent hosted search requests."),
-    output: Path | None = typer.Option(None, "--output", dir_okay=False, help="Write the complete ephemeral evaluation report for the deployment workflow."),
+    first_smoke: bool = typer.Option(False, "--first-hosted-smoke", help="Require 168 cases at concurrency six with no retries. Report only safe diagnostics."),
+    output: Path | None = typer.Option(None, "--output", dir_okay=False, help="Write the evaluation report."),
 ) -> None:
     """Run the public evaluation set against the hosted service search API."""
     from rich import print_json
 
     from ..service_eval import evaluate_service
 
-    result = evaluate_service(base_url=base_url, limit=limit, target_rank=target_rank, concurrency=concurrency).as_dict()
+    if first_smoke:
+        from ..hosted_evaluation import HostedSmokeError, first_hosted_smoke
+
+        try:
+            result = first_hosted_smoke(base_url, limit=limit, target_rank=target_rank, concurrency=concurrency)
+        except Exception as exc:
+            # Unhandled transport and parser exceptions can include query URLs or response data.
+            typer.echo(str(exc) if isinstance(exc, HostedSmokeError) else f"Hosted smoke error: {type(exc).__name__}", err=True)
+            raise typer.Exit(code=1) from None
+    else:
+        result = evaluate_service(base_url=base_url, limit=limit, target_rank=target_rank, concurrency=concurrency).as_dict()
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print_json(data=result)
+    print_json(data={k: v for k, v in result.items() if k != "results"} if first_smoke and output else result)
     if result["status"] != "ok":
         raise typer.Exit(code=1)
 

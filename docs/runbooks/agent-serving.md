@@ -367,15 +367,17 @@ identifier, or custom label in the cohort header. Disable participation with
 
 Structured issue reports are a separate, rate-limited path for service, MCP, CLI, schema, authentication, and retrieval failures. They accept only bounded structured fields plus a short redaction-attested description; descriptions that look like logs, queries, secrets, private paths, or private Rock data are rejected. Reports deduplicate to a stable ID and occurrence count, remain `pending_review`, and never create a GitHub issue automatically. See [Structured Issue Reporting](issue-reporting.md).
 
-Run the hosted evaluation gate after deployment:
+The deployment workflow runs the first hosted search gate before the other
+smoke probes. To repeat it for diagnosis:
 
 ```bash
-uv run kb eval-service --base-url https://rock-agent-kb.oneandall.church
+uv run kb eval-service --base-url https://rock-agent-kb.oneandall.church --first-hosted-smoke --concurrency 6
 ```
 
-Keep the default six concurrent requests for the hosted gate. It rejects both
-unavailable queries and ranking failures. A serial run can diagnose overload,
-but it cannot replace the concurrent gate. The deployment workflow records
+The gate requires all 168 tracked cases and disables timeout retries. It rejects
+unavailable queries and ranking failures separately. Never count a later pass
+as the first run. If requests return HTTP 500, compare the Worker errors and D1
+query costs in the release window before retrying. The deployment workflow records
 completed passing and failing summaries in the dashboard. It stores counts
 and metrics, not query text.
 

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import yaml
+
 
 def deploy_workflow() -> str:
     return (
@@ -28,16 +30,35 @@ def release_workflow() -> str:
     ).read_text(encoding="utf-8")
 
 
-def test_hosted_smoke_test_retries_cloudflare_propagation_failures():
-    workflow = deploy_workflow()
-    smoke_step = workflow.split("- name: Smoke-test hosted service", 1)[1].split(
-        "- name: Enforce bounded artifact retention", 1
-    )[0]
+def test_first_hosted_smoke_precedes_all_probes_and_cannot_skip_or_retry():
+    steps = yaml.safe_load(deploy_workflow())["jobs"]["deploy-service"]["steps"]
+    first = next(i for i, step in enumerate(steps) if step.get("id") == "first_smoke")
+    deploy = next(i for i, step in enumerate(steps) if step.get("name") == "Deploy to Cloudflare")
+    assert deploy < first
+    assert not any("curl " in step.get("run", "") for step in steps[deploy:first])
+    smoke = steps[first]
+    assert steps[deploy]["id"] == "apply_release"
+    assert 'test "${{ steps.apply_release.outcome }}" = "success"' in smoke["run"]
+    assert "if" not in smoke and "continue-on-error" not in smoke
+    assert "ROCK_KB_BASE_URL:?" in smoke["run"]
+    assert "--first-hosted-smoke" in smoke["run"]
+    assert "--limit 5 --target-rank 2 --concurrency 6" in smoke["run"]
+    assert smoke["run"].count("kb eval-service") == 1
+    remaining = "\n".join(step.get("run", "") for step in steps[first:])
+    assert remaining.count("kb eval-service") == 1
+    assert "sleep " not in remaining and "--retry" not in remaining
+    assert '"${ROCK_KB_BASE_URL}/skill/manifest.json"' in remaining
 
-    assert smoke_step.count("--retry 12") == 6
-    assert smoke_step.count("--retry-all-errors") == 6
-    assert smoke_step.count("--retry-delay 5") == 6
-    assert '"${ROCK_KB_BASE_URL}/skill/manifest.json"' in smoke_step
+
+def test_failed_first_smoke_retains_only_the_sanitized_report():
+    steps = yaml.safe_load(deploy_workflow())["jobs"]["deploy-service"]["steps"]
+    upload = next(step for step in steps if step.get("name") == "Retain failed first smoke diagnostics")
+    assert "steps.first_smoke.outcome == 'failure'" in upload["if"]
+    assert upload["with"]["path"] == "${{ runner.temp }}/hosted-evaluation.json"
+    assert upload["with"]["retention-days"] == 7
+    record = next(step for step in steps if step.get("name") == "Record hosted evaluation summary")
+    assert "!cancelled()" in record["if"]
+    assert 'kb record-hosted-eval "${RUNNER_TEMP}/hosted-evaluation.json"' in record["run"]
 
 
 def test_source_native_pipeline_changes_trigger_service_deploy():

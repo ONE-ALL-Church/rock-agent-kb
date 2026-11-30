@@ -45,6 +45,7 @@ SERVICE_RETRIEVAL_CHANGE_REPORT_PATH = SERVICE_DIST_DIR / "retrieval-change-repo
 SERVICE_CANONICAL_SHADOW_RELATIVE_DIR = Path("canonical-shadow/v1")
 ORG_REGISTRY_PATH = SERVICE_DIST_DIR / "org-registry.json"
 D1_SEARCH_BODY_CHAR_LIMIT = 75_000
+SEARCH_FTS5_SCHEMA = "fts5(id UNINDEXED, title, body, concept, tokenize='porter', prefix='7')"
 CONCEPT_LIVE_VERIFICATION_BOUNDARY = (
     "Inspect the exact live records before changing production behavior; "
     "generated guidance does not prove current configuration."
@@ -1451,7 +1452,7 @@ def build_d1_seed_sql(
         "DROP TABLE IF EXISTS search_row_aliases;",
         "CREATE TABLE search_row_aliases (alias_id TEXT PRIMARY KEY, canonical_id TEXT NOT NULL);",
         "DROP TABLE IF EXISTS search_rows_fts;",
-        "CREATE VIRTUAL TABLE search_rows_fts USING fts5(id UNINDEXED, title, body, concept, tokenize='porter');",
+        f"CREATE VIRTUAL TABLE search_rows_fts USING {SEARCH_FTS5_SCHEMA};",
         "DROP TABLE IF EXISTS canonical_search_rows;",
         """CREATE TABLE canonical_search_rows (
   id TEXT PRIMARY KEY,
@@ -1476,7 +1477,7 @@ def build_d1_seed_sql(
         "DROP TABLE IF EXISTS canonical_search_row_aliases;",
         "CREATE TABLE canonical_search_row_aliases (alias_id TEXT PRIMARY KEY, canonical_id TEXT NOT NULL);",
         "DROP TABLE IF EXISTS canonical_search_rows_fts;",
-        "CREATE VIRTUAL TABLE canonical_search_rows_fts USING fts5(id UNINDEXED, title, body, concept, tokenize='porter');",
+        f"CREATE VIRTUAL TABLE canonical_search_rows_fts USING {SEARCH_FTS5_SCHEMA};",
         "DROP TABLE IF EXISTS org_registry;",
         "CREATE TABLE org_registry (org_id TEXT PRIMARY KEY, display_name TEXT, status TEXT, payload_json TEXT NOT NULL);",
         "DROP TABLE IF EXISTS rock_issues;",

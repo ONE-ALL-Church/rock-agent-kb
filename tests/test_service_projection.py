@@ -809,6 +809,49 @@ def test_build_d1_seed_sql_writes_isolated_canonical_canary_tables():
     ).fetchone() == ("legacy",)
 
 
+def test_search_prefix_indexes_preserve_candidate_order_and_rank(monkeypatch, tmp_path):
+    monkeypatch.setattr(service_projection, "REPO_ROOT", tmp_path)
+    rows = [
+        {
+            "id": f"row-{i}",
+            "kind": "claim",
+            "title": "Check group" if i < 209 else "Checking groups",
+            "body": "Records" if i % 9 else "Record inspection",
+            "path": f"rows/{i}",
+            "claim_tier": "source_backed" if i else "routing_context_only",
+        }
+        for i in range(215)
+    ]
+    seed = build_d1_seed_sql("v1", "2026-11-30", rows, [], canonical_search_rows=rows)
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript(seed)
+        shadow = (service_projection.SERVICE_DIR / "tools/canonical-retrieval-shadow.mjs").read_text()
+        for prefix in ("", "canonical_"):
+            fts = f"{prefix}search_rows_fts"
+            ranking = f"{prefix}search_ranking_rows"
+            (ddl,) = conn.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (fts,)).fetchone()
+            assert "prefix='" in ddl
+            assert ddl.replace(fts, "search_rows_fts") in shadow
+            conn.execute("CREATE VIRTUAL TABLE ref USING fts5(id UNINDEXED, title, body, concept, tokenize='porter')")
+            conn.execute(
+                f"INSERT INTO ref(rowid, id, title, body, concept) SELECT rowid, id, title, body, concept FROM {fts}"
+            )
+            query = (
+                "SELECT r.id, f.rank FROM {table} f CROSS JOIN " + ranking + " r ON r.id = f.id "
+                "WHERE {table} MATCH ? AND r.claim_tier_rank >= 1 ORDER BY f.rank LIMIT 200"
+            )
+            for terms in ("check*", "inspect* OR record* OR grou*", "record* OR checking*", "absent*"):
+                control = query.format(table="ref")
+                actual = query.format(table=fts)
+                expected = conn.execute(control, (terms,)).fetchall()
+                assert len(expected) == (0 if terms == "absent*" else 200)
+                assert conn.execute(actual, (terms,)).fetchall() == expected
+                assert conn.execute("EXPLAIN QUERY PLAN " + actual, (terms,)).fetchall() == (
+                    conn.execute("EXPLAIN QUERY PLAN " + control, (terms,)).fetchall()
+                )
+            conn.execute("DROP TABLE ref")
+
+
 def test_canonical_shadow_history_preserves_unchanged_refresh_cycles(
     monkeypatch,
     tmp_path,

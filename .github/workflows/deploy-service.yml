@@ -112,6 +112,7 @@ jobs:
             echo "::notice::ORG_TOKEN_SHA256_JSON is not configured; hosted kb_submit will reject org tokens."
           fi
       - name: Deploy to Cloudflare
+        id: apply_release
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' && env.ROCK_KB_D1_DATABASE_ID != '' }}
         run: >
           uv run kb deploy-service --apply --env production
@@ -122,11 +123,25 @@ jobs:
         run: >
           echo "::notice::Cloudflare deploy skipped because CLOUDFLARE_API_TOKEN,
           CLOUDFLARE_ACCOUNT_ID, or ROCK_KB_D1_DATABASE_ID is not configured."
-      - name: Smoke-test hosted service
-        if: ${{ env.ROCK_KB_BASE_URL != '' }}
+      - name: Run first hosted search smoke
+        id: first_smoke
         run: |
-          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 "${ROCK_KB_BASE_URL}/health" >/tmp/health.json
-          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 "${ROCK_KB_BASE_URL}/search?q=Group%20model%20map&limit=3" >/tmp/default-search.json
+          test "${{ steps.apply_release.outcome }}" = "success"
+          : "${ROCK_KB_BASE_URL:?Hosted smoke requires ROCK_KB_BASE_URL}"
+          uv run kb eval-service --base-url "${ROCK_KB_BASE_URL}" --first-hosted-smoke \
+            --limit 5 --target-rank 2 --concurrency 6 --output "${RUNNER_TEMP}/hosted-evaluation.json"
+      - name: Retain failed first smoke diagnostics
+        if: ${{ failure() && steps.first_smoke.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: first-hosted-smoke-diagnostics
+          path: ${{ runner.temp }}/hosted-evaluation.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Smoke-test hosted service
+        run: |
+          curl --fail --silent --show-error "${ROCK_KB_BASE_URL}/health" >/tmp/health.json
+          curl --fail --silent --show-error "${ROCK_KB_BASE_URL}/search?q=Group%20model%20map&limit=3" >/tmp/default-search.json
           uv run python - <<'PY'
           import json
 
@@ -142,19 +157,18 @@ jobs:
           assert search.get("retrieval_projection") == active
           assert search.get("results")
           PY
-          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 "${ROCK_KB_BASE_URL}/skill/manifest.json" >/tmp/skill-manifest.json
-          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 "${ROCK_KB_BASE_URL}/manifest.json" >/tmp/manifest.json
-          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 "${ROCK_KB_BASE_URL}/operations/dashboard" >/tmp/operations-dashboard.json
-          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 "${ROCK_KB_BASE_URL}/operations/freshness" >/tmp/source-freshness.json
-          uv run kb eval-service --base-url "${ROCK_KB_BASE_URL}" --limit 5 --output /tmp/hosted-evaluation.json
+          curl --fail --silent --show-error "${ROCK_KB_BASE_URL}/skill/manifest.json" >/dev/null
+          curl --fail --silent --show-error "${ROCK_KB_BASE_URL}/manifest.json" >/dev/null
+          curl --fail --silent --show-error "${ROCK_KB_BASE_URL}/operations/dashboard" >/dev/null
+          curl --fail --silent --show-error "${ROCK_KB_BASE_URL}/operations/freshness" >/dev/null
       - name: Record hosted evaluation summary
         if: ${{ !cancelled() && env.ROCK_KB_BASE_URL != '' && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' && env.ROCK_KB_D1_DATABASE_ID != '' }}
         run: |
-          if [ ! -s /tmp/hosted-evaluation.json ]; then
+          if [ ! -s "${RUNNER_TEMP}/hosted-evaluation.json" ]; then
             echo "::notice::No completed hosted evaluation report to record."
             exit 0
           fi
-          uv run kb record-hosted-eval /tmp/hosted-evaluation.json \
+          uv run kb record-hosted-eval "${RUNNER_TEMP}/hosted-evaluation.json" \
             --database "${ROCK_KB_D1_DATABASE:-rock-agent-kb}" \
             --env production
       - name: Enforce bounded artifact retention
