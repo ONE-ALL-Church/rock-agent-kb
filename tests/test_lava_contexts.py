@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from rock_kb import lava_contexts
 from rock_kb.lava_contexts import (
     SourceSnapshot,
@@ -74,11 +76,22 @@ internal class PersonLabelData : ILabelDataHasPerson
         GroupNames = PersonAttendance.Select( a => a.Group.Name ).ToList();
         LocationNames = PersonAttendance.Select( a => a.Location.Name ).ToList();
         ScheduleNames = PersonAttendance.Select( a => a.Schedule.Name ).ToList();
+        AreaNames = PersonAttendance.Select( a => a.Area.Name ).ToList();
+        Codes = PersonAttendance.Select( a => a.SecurityCode ).ToList();
+        First = PersonAttendance.Any( a => a.IsFirstTime );
     }
 }
 """
 
-    rows = parse_person_label_data(source)
+    declarations = """
+    public GroupCache Group { get; }
+    public NamedLocationCache Location { get; }
+    public NamedScheduleCache Schedule { get; }
+    public GroupTypeCache Area { get; }
+    public bool IsFirstTime { get; }
+    public string SecurityCode { get; }
+"""
+    rows = parse_person_label_data(source, declarations)
     keys = {(row["root_key"], row["nested_path"]) for row in rows}
 
     assert ("Person", "") in keys
@@ -88,6 +101,38 @@ internal class PersonLabelData : ILabelDataHasPerson
     assert ("PersonAttendance", "PersonAttendance.Location") in keys
     assert ("PersonAttendance", "PersonAttendance.Schedule") in keys
     assert next(row for row in rows if row["root_key"] == "Family")["model_slug"] == "group"
+    nested = {r["nested_path"].split(".")[-1]: (r["root_type"], r["value_kind"], r["model_slug"])
+              for r in rows if r["nested_path"]}
+    assert nested == {
+        "Group": ("GroupCache", "object", None), "Location": ("NamedLocationCache", "object", None),
+        "Schedule": ("NamedScheduleCache", "object", None), "Area": ("GroupTypeCache", "object", None),
+        "IsFirstTime": ("bool", "scalar", None), "SecurityCode": ("string", "scalar", None),
+    }
+    assert not any(r["nested_path"] for r in parse_person_label_data(source))
+
+
+def test_incomplete_label_cache_cannot_replace_published_directory(tmp_path):
+    name = lava_contexts.SOURCE_FILES["person_label_data"].source_file.replace("/", "__")
+    (tmp_path / name).write_text("public List<LabelAttendanceDetail> PersonAttendance { get; }")
+    with pytest.raises(ValueError, match="Missing LabelAttendanceDetail.cs"):
+        lava_contexts.build_lava_context_reference(fetch_missing=False, source_dir=tmp_path)
+
+
+def test_signature_document_uses_constructed_wrappers_not_full_models():
+    def signature_rows(text):
+        return {r["root_key"]: r for r in lava_context_rows({"registration_entry": text})
+                if r["context_id"] == "event-registration-signature-document"}
+
+    source = """
+        { "Registration", new LavaSignatureRegistration( registration ) },
+        { "Registrant", new LavaSignatureRegistrant( registrant ) }
+"""
+    rows = signature_rows(source)
+    assert {key: r["root_type"] for key, r in rows.items()} == {
+        "Registration": "LavaSignatureRegistration", "Registrant": "LavaSignatureRegistrant",
+    }
+    assert all(not r["model_slug"] and not r["model_map_links"] for r in rows.values())
+    assert not signature_rows(source.replace("new LavaSignature", "new Rock.Model."))
 
 
 def test_versioned_contexts_remain_canonical_and_emit_typed_diffs(monkeypatch):

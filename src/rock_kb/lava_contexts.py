@@ -133,6 +133,7 @@ SOURCE_FILES: dict[str, SourceFile] = {
     "lava_helper": SourceFile("lava_helper", "Rock/Lava/LavaHelper.cs", "LavaHelper.GetCommonMergeFields"),
     "request_context": SourceFile("request_context", "Rock/Net/RockRequestContext.cs", "RockRequestContext.GetCommonMergeFields"),
     "person_label_data": SourceFile("person_label_data", "Rock/CheckIn/v2/Labels/PersonLabelData.cs", "PersonLabelData"),
+    "label_attendance_detail": SourceFile("label_attendance_detail", "Rock/CheckIn/v2/Labels/LabelAttendanceDetail.cs", "LabelAttendanceDetail"),
     "attendance_label_data": SourceFile(
         "attendance_label_data",
         "Rock/CheckIn/v2/Labels/AttendanceLabelData.cs",
@@ -253,15 +254,9 @@ COMMON_KEY_TYPE_MAP = {
     "Device": TYPE_MODEL_MAP["Device"],
 }
 
-LABEL_NESTED_MODEL_MAP = {
-    "Area": ("Rock.Model.GroupType", None, "object"),
-    "Campus": TYPE_MODEL_MAP["Campus"],
-    "CheckedInByPerson": TYPE_MODEL_MAP["Person"],
-    "Device": TYPE_MODEL_MAP["Device"],
-    "Group": TYPE_MODEL_MAP["Group"],
-    "Location": TYPE_MODEL_MAP["Location"],
-    "Schedule": TYPE_MODEL_MAP["Schedule"],
-}
+LABEL_PROPERTY_RE = re.compile(
+    r"^\s*public\s+([^;{}=]+?)\s+([A-Za-z][A-Za-z0-9_]*)\s*(?:\{\s*get;\s*(?:set;\s*)?\}|=>)"
+)
 
 LABEL_DATA_SPECS = (
     (
@@ -552,8 +547,14 @@ CURATED_CONTEXT_SPECS: tuple[CuratedContextSpec, ...] = (
         source_symbol="RegistrationEntry.BuildSignatureDocumentMergeFields",
         notes="Registration Entry builds signature-document Lava roots for registration and registrant context.",
         roots=(
-            model_context_root("Registration", "Registration", source_patterns=(r'\{\s*"Registration"\s*,',)),
-            model_context_root("Registrant", "RegistrationRegistrant", source_patterns=(r'\{\s*"Registrant"\s*,',)),
+            simple_context_root(
+                "Registration", "LavaSignatureRegistration", "object",
+                source_patterns=(r'\{\s*"Registration"\s*,\s*new\s+LavaSignatureRegistration\s*\(',),
+            ),
+            simple_context_root(
+                "Registrant", "LavaSignatureRegistrant", "object",
+                source_patterns=(r'\{\s*"Registrant"\s*,\s*new\s+LavaSignatureRegistrant\s*\(',),
+            ),
         ),
     ),
     CuratedContextSpec(
@@ -861,6 +862,8 @@ def build_lava_context_reference(fetch_missing: bool = True, source_dir: Path | 
             snapshot = resolve_source_snapshot(source_ref)
             write_source_snapshot(base, snapshot)
         source_texts = load_source_texts(fetch_missing=fetch_missing, source_dir=base, snapshot=snapshot)
+        if "List<LabelAttendanceDetail>" in source_texts.get("person_label_data", "") and not source_texts.get("label_attendance_detail"):
+            raise ValueError(f"Missing LabelAttendanceDetail.cs for {snapshot.pinned_ref}; fetch the pinned source before rebuilding.")
         version_rows = lava_context_rows(source_texts, snapshot=snapshot)
         rows_by_version[snapshot.source_version or snapshot.source_ref] = version_rows
         source_dependencies.extend(lava_context_source_dependencies(source_texts, snapshot=snapshot))
@@ -1018,9 +1021,10 @@ def lava_context_rows(
     rows: list[dict[str, Any]] = []
     rows.extend(parse_common_merge_fields("lava_helper", source_texts.get("lava_helper", ""), "global-lava-helper-common"))
     rows.extend(parse_common_merge_fields("request_context", source_texts.get("request_context", ""), "global-request-context-common"))
+    detail_types = label_attendance_property_types(source_texts.get("label_attendance_detail", ""))
     for source_key, context_id, surface_name in LABEL_DATA_SPECS:
-        rows.extend(parse_label_data(source_key, source_texts.get(source_key, ""), context_id, surface_name))
-    rows.extend(parse_field_source_helper_person_label_paths(source_texts.get("field_source_helper", "")))
+        rows.extend(parse_label_data(source_key, source_texts.get(source_key, ""), context_id, surface_name, detail_types))
+    rows.extend(parse_field_source_helper_person_label_paths(source_texts.get("field_source_helper", ""), detail_types))
     rows.extend(parse_communication_merge_values(source_texts.get("communication_recipient", "")))
     rows.extend(parse_workflow_merge_fields(source_texts.get("workflow_action", "")))
     rows.extend(parse_curated_surface_contexts(source_texts))
@@ -1330,12 +1334,23 @@ def common_root_condition(root_key: str) -> str:
     }.get(root_key, "Common merge fields were requested for this rendering surface.")
 
 
-def parse_person_label_data(text: str) -> list[dict[str, Any]]:
+def label_attendance_property_types(text: str) -> dict[str, tuple[str, str | None, str]]:
+    result = {}
+    for line in text.splitlines():
+        if match := LABEL_PROPERTY_RE.match(line):
+            declared = normalize_cs_type(match[1])
+            # Cache objects are not the database models that back them.
+            result[match[2]] = (declared, None, "object") if declared.endswith("Cache") else classify_cs_type(declared)
+    return result
+
+
+def parse_person_label_data(text: str, detail_text: str = "") -> list[dict[str, Any]]:
     return parse_label_data(
         "person_label_data",
         text,
         "check-in-label-person-dynamic-text",
         "Check-In Label Designer Person Dynamic Text",
+        label_attendance_property_types(detail_text),
     )
 
 
@@ -1344,16 +1359,14 @@ def parse_label_data(
     text: str,
     context_id: str,
     surface_name: str,
+    detail_types: dict[str, tuple[str, str | None, str]] | None = None,
 ) -> list[dict[str, Any]]:
     if not text:
         return []
     source = SOURCE_FILES[source_key]
     rows = []
-    property_pattern = re.compile(
-        r"public\s+([^;{}=]+?)\s+([A-Za-z][A-Za-z0-9_]*)\s*(?:\{\s*get;\s*(?:set;\s*)?\}|=>)"
-    )
     for line_number, line in enumerate(text.splitlines(), start=1):
-        match = property_pattern.search(line)
+        match = LABEL_PROPERTY_RE.match(line)
         if not match:
             continue
         raw_type = normalize_cs_type(match.group(1))
@@ -1383,11 +1396,13 @@ def parse_label_data(
             )
         )
     if source_key == "person_label_data":
-        rows.extend(parse_person_attendance_assignment_paths(text, source))
+        rows.extend(parse_person_attendance_assignment_paths(text, source, detail_types or {}))
     return rows
 
 
-def parse_person_attendance_assignment_paths(text: str, source: SourceFile) -> list[dict[str, Any]]:
+def parse_person_attendance_assignment_paths(
+    text: str, source: SourceFile, detail_types: dict[str, tuple[str, str | None, str]],
+) -> list[dict[str, Any]]:
     rows = []
     patterns = [
         re.compile(r"(?P<label>\w+)\s*=\s*PersonAttendance\.Select\( a => a\.(?P<nested>\w+)\.Name \)"),
@@ -1400,7 +1415,9 @@ def parse_person_attendance_assignment_paths(text: str, source: SourceFile) -> l
             if not match:
                 continue
             nested = match.group("nested")
-            root_type, model_slug, value_kind = LABEL_NESTED_MODEL_MAP.get(nested, ("LabelAttendanceDetail", None, "scalar"))
+            if nested not in detail_types:
+                continue
+            root_type, model_slug, value_kind = detail_types[nested]
             rows.append(
                 context_row(
                     context_id="check-in-label-person-dynamic-text",
@@ -1427,7 +1444,9 @@ def parse_person_attendance_assignment_paths(text: str, source: SourceFile) -> l
     return rows
 
 
-def parse_field_source_helper_person_label_paths(text: str) -> list[dict[str, Any]]:
+def parse_field_source_helper_person_label_paths(
+    text: str, detail_types: dict[str, tuple[str, str | None, str]],
+) -> list[dict[str, Any]]:
     if not text:
         return []
     source = SOURCE_FILES["field_source_helper"]
@@ -1442,9 +1461,9 @@ def parse_field_source_helper_person_label_paths(text: str) -> list[dict[str, An
             if not match:
                 continue
             nested = match.group("nested")
-            if nested not in LABEL_NESTED_MODEL_MAP:
+            if nested not in detail_types:
                 continue
-            root_type, model_slug, value_kind = LABEL_NESTED_MODEL_MAP[nested]
+            root_type, model_slug, value_kind = detail_types[nested]
             rows.append(
                 context_row(
                     context_id="check-in-label-person-field-sources",

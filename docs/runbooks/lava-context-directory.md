@@ -52,6 +52,12 @@ not proof that Rock can never provide it.
 Do not infer roots from the Model Map alone. A model can exist without being
 placed in a particular Lava context.
 
+For Check-In labels, iterate `PersonAttendance`. Read its nested types from
+`LabelAttendanceDetail.cs` at the cited commit. A cache object is not the
+full database model. Registration signature documents use two Lava wrappers:
+`LavaSignatureRegistration` and `LavaSignatureRegistrant`. Do not assume
+that either wrapper exposes every property of the corresponding model.
+
 ## Maintainer Workflow
 
 Refresh and rebuild the public source-backed directory:

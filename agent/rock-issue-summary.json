@@ -1,5 +1,5 @@
 {
-  "catalog_content_hash": "86d61017e15bb6f0c44ea1c101d228a5d96b80b21e1de8f7c0c17185a2f3a501",
+  "catalog_content_hash": "de148305c2d0f83fe906295f7995d61cd1c13facfabf81497f8805b06e1407aa",
   "claim_tier": "routing_context_only",
   "components": {
     "mobile_shell": 150,
@@ -12,8 +12,8 @@
     "report_only": 1154
   },
   "labels_truncated_count": 0,
-  "last_checked_at": "2026-11-27T19:54:01+00:00",
-  "projection_checked_at": "2026-11-27T19:54:01+00:00",
+  "last_checked_at": "2026-11-30T20:35:09+00:00",
+  "projection_checked_at": "2026-11-30T20:35:09+00:00",
   "raw_issue_body_republished": false,
   "record_count": 6099,
   "release_note_linked_count": 2635,
