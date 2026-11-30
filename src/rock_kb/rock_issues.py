@@ -43,6 +43,26 @@ ROCK_ISSUE_RISK_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unrate
 
 FIXED_LABEL_RE = re.compile(r"^(?:x-)?Fixed in v(?P<version>\d+(?:\.\d+){0,3})$", re.IGNORECASE)
 VERSION_RE = re.compile(r"(?<!\d)(?P<version>\d{1,2}(?:\.(?:\d+|x)){0,3}(?:[-.]?(?:alpha|beta|rc)\d*)?)(?!\d)", re.IGNORECASE)
+FORM_DATE_RE = re.compile(
+    r"\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\b"
+    r"|\b(?:Jan\w*|Feb\w*|Mar\w*|Apr\w*|May|Jun\w*|Jul\w*|Aug\w*|Sep\w*|Oct\w*|Nov\w*|Dec\w*)"
+    r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b", re.I,
+)
+FORM_RELEASE_RE = re.compile(
+    r"(?<![\w.#/-])(?:alpha(?=\d+\.)|\.(?=\d+\.))?(?P<v>v\.?\s*)?(?P<version>\d{1,2}(?:\.(?:\d+|x)){0,3}"
+    r"(?:[-.]?(?:alpha|beta|rc)\d*)?)(?!\w|\.\w)", re.I,
+)
+FORM_NONREPORT_RE = re.compile(
+    r"\b(?:(?:not|never|cannot|can['’]t|haven['’]t|hasn['’]t|didn['’]t)\s+"
+    r"(?:be replicated|repro\w*|happen|occur|test\w*|confirm\w*|affect\w*|present|in|on)|untested|suspect\w*|"
+    r"believe|possibly|maybe|appears unchanged|same (?:block/)?(?:code|logic)|new in|"
+    r"(?:code|logic) is unchanged|confirmed in source|introduced in|last changed in|upgraded from|"
+    r"iOS|iPad app|Android OS|SQL Server)\b|\.NET\b", re.I,
+)
+FORM_NEGATIVE_SUFFIX_RE = re.compile(
+    r"\s*(?:(?:does not|did not|doesn['’]t|didn['’]t)\s+(?:reproduce|happen|occur|have it)\b|"
+    r"(?:is |was )?(?:untested|not tested|not affected)\b)", re.I,
+)
 HEADING_RE = re.compile(r"^###\s+(.+?)\s*$")
 BOLD_HEADING_RE = re.compile(r"^\*\*(.+?)\*\*\s*$")
 ISSUE_REF_RE = re.compile(
@@ -335,9 +355,43 @@ def normalize_version(value: str) -> str:
 
 
 def extract_version_tokens(value: str) -> list[str]:
-    tokens = [match.group("version") for match in VERSION_RE.finditer(value or "")]
-    if not tokens and (value or "").strip().lower() in {"develop", "main", "unknown", "-"}:
-        tokens.append((value or "").strip().lower())
+    """Read reporter-supplied releases, not every number in their commentary."""
+    text = (value or "").strip()
+    if text.lower() in {"develop", "main", "unknown", "-"}:
+        return [text.lower()]
+    text = FORM_DATE_RE.sub(" ", text)
+    # Accept adjacent release lists/ranges, not branch names or abbreviated patch numbers.
+    text = re.sub(r"(?:(?<=\d)|(?<=\.x))[-/](?=v\d|\d{1,2}\.(?:\d|x))", " ", text, flags=re.I)
+    tokens: list[str] = []
+    for clause in re.split(r"[;\n]", text):
+        end = 0
+        excluded = False
+        for match in FORM_RELEASE_RE.finditer(clause):
+            prefix = clause[end:match.start()]
+            suffix = clause[match.end():]
+            end = match.end()
+            if FORM_NONREPORT_RE.search(prefix):
+                excluded = True
+            elif re.search(r"\b(?:tested|confirmed|reproduced|observed|first seen)\s+(?:on|in|with)\s*$", prefix, re.I):
+                excluded = False
+            # "(not tested)" qualifies this release; "(not tested on 20.1)" qualifies the next one.
+            annotation = re.match(r"\s*\(([^()]*)", suffix)
+            negative_annotation = annotation and not FORM_RELEASE_RE.search(annotation[1]) and re.search(
+                r"\b(?:did not reproduce|not tested|untested|not affected)\b", annotation[1], re.I
+            )
+            if excluded or negative_annotation or FORM_NEGATIVE_SUFFIX_RE.match(suffix):
+                continue
+            version = match["version"]
+            if "." not in version and not match["v"]:
+                list_or_release = not prefix.strip(" ,/()&+-") or re.search(
+                    r"\b(?:rock|version|latest|and|to|through|on|in)\s*$", prefix, re.I
+                )
+                follows_list = bool(tokens) and re.fullmatch(r"\s*(?:and|or|to|through)\s*", prefix, re.I)
+                if not list_or_release or not (follows_list or re.match(
+                    r"\s*(?:$|[,;:/()&+.-]|v?\d{1,2}\.|(?:and|or|to|through|release)\b)", suffix, re.I
+                )):
+                    continue
+            tokens.append(version)
     return list(dict.fromkeys(tokens))
 
 

@@ -76,6 +76,38 @@ en-US
     return issue, timeline
 
 
+@pytest.mark.parametrize(("form", "expected"), [
+    ("18.7.0 (also tested in 19.7.0, I haven't tested in 17.11.0 but believe it's there too); "
+     "appears unchanged in hotfix-18.8 / hotfix-19.8 / develop as of 2026-10-23)",
+     ["18.7.0", "19.7.0"]),
+    ("19.8.1 (same code on develop as of 2026-11-11)", ["19.8.1"]),
+    ("19.8.1 (4/14/2023), commit de76c15b, line 23", ["19.8.1"]),
+    ("19.0.x (confirmed) 19.1 (did not reproduce); tested in v19.2", ["19.0.x", "19.2"]),
+    ("v.17.0.41 and v.18.0.2 (Did not happen on v.16.10)", ["17.0.41", "18.0.2"]),
+    ("Rock McKinley 16.7 (1.16.7.2)", ["16.7", "1.16.7.2"]),
+    ("v14.3-v15.1/16.0", ["14.3", "15.1", "16.0"]),
+    ("hotfix-17.1 release-17.0", []),
+    ("19.0.8 alpha1", ["19.0.8"]),
+    ("19, 20 and v21", ["19", "20", "21"]),
+    ("19.2.0 (tested in 2 browsers)", ["19.2.0"]),
+    ("19.2.0 (not tested on 20.1)", ["19.2.0"]),
+    ("Does not work on 19.2; did not reproduce on 19.1", ["19.2"]),
+    ("2026-11-11", []), ("develop", ["develop"]),
+])
+def test_reported_release_extraction(form, expected):
+    assert rock_issues.extract_version_tokens(form) == expected
+
+
+def test_reported_version_does_not_inherit_fix_label_authority():
+    rows = rock_issues.version_evidence(
+        "SparkDevNetwork/Rock", sections={"rock version": "19.8.1 (same code on develop as of 2026-11-11)"},
+        labels=["Fixed in v20.1"], milestone=None, timeline=[],
+    )
+    assert [(r["normalized_version"], r["relationship"], r["source_kind"]) for r in rows] == [
+        ("19.8.1", "reported_affected", "issue_form"), ("20.1", "fixed", "github_label"),
+    ]
+
+
 def test_normalize_core_issue_separates_report_fix_and_state():
     raw, timeline = core_issue()
     row = normalize_issue("SparkDevNetwork/Rock", raw, timeline=timeline)
