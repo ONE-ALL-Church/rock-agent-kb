@@ -374,10 +374,6 @@ const MCP_CORS_HEADERS = [
 ].join(", ");
 let directMcpToolDefinitionsCache: DirectMcpToolDefinition[] | null = null;
 let directMcpVersionCache: { value: string; expiresAt: number } | null = null;
-let telemetryTablesReady = false;
-let telemetryTablesSetupPromise: Promise<void> | null = null;
-let mcpTransportTableReady = false;
-let mcpTransportTableSetupPromise: Promise<void> | null = null;
 const EXPECTED_SOURCE_WORKFLOWS = new Set(["daily-sources", "daily-issues", "weekly-comprehensive"]);
 const SKILL_ARTIFACT_PATH = "skills/rock-kb-agent/SKILL.md";
 const SKILL_MANIFEST_PATH = "skills/rock-kb-agent/manifest.json";
@@ -909,7 +905,8 @@ async function search(
   const tables = RETRIEVAL_TABLES[retrievalProjection];
   // Keep FTS first so it can deliver BM25 order before the eligible-candidate limit.
   const findCandidates = (source: CandidateTable) => env.KB_DB.prepare(
-    `SELECT r.*, f.rank AS rank, f.rowid AS fts_rowid
+    `SELECT r.id, f.rank AS rank, f.rowid AS fts_rowid,
+            (SELECT value FROM kb_meta WHERE key = 'current_version') AS corpus_version
      FROM ${tables.fts} f
      CROSS JOIN ${source} r ON r.id = f.id
      WHERE ${tables.fts} MATCH ?
@@ -933,9 +930,9 @@ async function search(
     includeRockIssues,
     includeRockIdeas,
     candidateLimit,
-  ).all<SearchRow>();
+  ).all<RankedId>();
   let source: CandidateTable = tables.rankingRows;
-  let result: D1Result<SearchRow>;
+  let result: D1Result<RankedId>;
   try {
     result = await findCandidates(source);
   } catch (error) {
@@ -945,7 +942,7 @@ async function search(
     result = await findCandidates(source);
   }
   const rowsById = new Map<string, SearchRow & { rank?: number }>();
-  for (const row of result.results || []) {
+  for (const row of await materializeRankingRows(env, source, result.results || [], source === tables.rankingRows)) {
     rowsById.set(row.id, row);
   }
   if (!kind) {
@@ -1030,6 +1027,65 @@ async function search(
     ...row,
     retrieval_projection: retrievalProjection,
   }));
+}
+
+type RankedId = { id: string; rank: number; fts_rowid: number; corpus_version: string | null };
+type RowCache = { version: string; bytes: number; entries: Map<string, { row: SearchRow; bytes: number }> };
+const rankingCache = new WeakMap<D1Database, RowCache>();
+const maxRankingCacheBytes = 8 * 1024 * 1024;
+
+async function materializeRankingRows(env: ServiceEnv, source: CandidateTable, hits: RankedId[], thin: boolean): Promise<SearchRow[]> {
+  if (!hits.length) return [];
+  const version = hits[0].corpus_version;
+  // Cache only immutable public row data, never a query, score, match snippet or full payload.
+  let cache: RowCache | undefined;
+  if (thin && version && /^(?:[0-9a-f]{16}|[0-9a-f]{64})$/.test(version)) {
+    cache = rankingCache.get(env.KB_DB);
+    if (cache?.version !== version) {
+      cache = { version, bytes: 0, entries: new Map() };
+      rankingCache.set(env.KB_DB, cache);
+    }
+  }
+  const rows = new Map<string, SearchRow>();
+  const missing: string[] = [];
+  for (const hit of hits) {
+    const key = source + ":" + hit.id;
+    const saved = cache?.entries.get(key);
+    if (saved && cache) {
+      cache.entries.delete(key);
+      cache.entries.set(key, saved);
+      rows.set(hit.id, saved.row);
+    } else {
+      missing.push(hit.id);
+    }
+  }
+  if (missing.length) {
+    const fetched = await env.KB_DB.prepare(
+      `SELECT * FROM ${source} WHERE id IN (SELECT value FROM json_each(?))
+       AND (SELECT value FROM kb_meta WHERE key = 'current_version') IS ?`
+    ).bind(JSON.stringify(missing), version).all<SearchRow>();
+    for (const row of fetched.results) {
+      rows.set(row.id, row);
+      if (!cache) continue;
+      const key = source + ":" + row.id;
+      // Concurrent requests can fetch the same uncached row.
+      if (cache.entries.has(key)) continue;
+      const bytes = 512 + 2 * Object.values(row).reduce<number>((sum, v) => sum + (typeof v === "string" ? v.length : 0), key.length);
+      if (bytes > maxRankingCacheBytes / 8) continue;
+      while (cache.bytes + bytes > maxRankingCacheBytes && cache.entries.size) {
+        const oldest = cache.entries.entries().next().value!;
+        cache.entries.delete(oldest[0]);
+        cache.bytes -= oldest[1].bytes;
+      }
+      cache.entries.set(key, { row, bytes });
+      cache.bytes += bytes;
+    }
+  }
+  return hits.map((hit) => {
+    const row = rows.get(hit.id);
+    if (!row) throw new PublicRequestError(503, "search_projection_changed", "Search projection changed during retrieval");
+    return { ...row, rank: hit.rank, fts_rowid: hit.fts_rowid };
+  });
 }
 
 async function hydrateSearchWinners(
@@ -4260,60 +4316,34 @@ async function recordUsageSummary(
   kindCounts: JsonRecord,
   retrievalProjection: RetrievalProjection,
 ): Promise<void> {
-  await ensureTelemetryTables(env);
   const day = new Date().toISOString().slice(0, 10);
   const installationHash = identity.installationId
     ? await sha256Hex(`rock-kb-installation-v1:${identity.installationId}`)
     : "";
-  const versions = await env.KB_DB.prepare(
-    `SELECT
-       (SELECT value FROM kb_meta WHERE key = 'current_version') AS service_version,
-       (SELECT value FROM kb_meta WHERE key = 'canonical_shadow_content_hash') AS canonical_version`,
-  ).first<{ service_version: string | null; canonical_version: string | null }>();
-  const serviceVersion = versions?.service_version || "unknown";
-  const projectionVersion = retrievalProjection === "legacy"
-    ? serviceVersion
-    : versions?.canonical_version || "canonical-unavailable";
   const usage = env.KB_DB.prepare(
-    `INSERT INTO usage_events_v6 (
-       day, service_version, retrieval_projection, projection_version, event,
-       client_class, cohort, installation_hash, topic_hint, result_count,
-       primary_result_kind, count
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-     ON CONFLICT(
-       day, service_version, retrieval_projection, projection_version, event,
-       client_class, cohort, installation_hash, topic_hint, result_count,
-       primary_result_kind
-     ) DO UPDATE SET count = count + 1`,
-  ).bind(
-    day,
-    serviceVersion,
-    retrievalProjection,
-    projectionVersion,
-    event,
-    identity.clientClass,
-    identity.cohort,
-    installationHash,
-    topicHint,
-    resultCount,
-    primaryResultKind,
-  );
-  const legacyUsage = env.KB_DB.prepare(
-    `INSERT INTO usage_events_v5 (day, event, client_class, cohort, installation_hash, topic_hint, result_count, primary_result_kind, count)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-     ON CONFLICT(day, event, client_class, cohort, installation_hash, topic_hint, result_count, primary_result_kind)
-     DO UPDATE SET count = count + 1`
-  ).bind(day, event, identity.clientClass, identity.cohort, installationHash, topicHint, resultCount, primaryResultKind);
-  const updates = [usage, legacyUsage];
-  for (const [resultKind, count] of Object.entries(kindCounts)) {
-    updates.push(env.KB_DB.prepare(
-      `INSERT INTO usage_result_kinds_v2 (day, event, client_class, cohort, result_kind, count)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(day, event, client_class, cohort, result_kind)
-       DO UPDATE SET count = count + excluded.count`
-    ).bind(day, event, identity.clientClass, identity.cohort, resultKind, Number(count)));
+    `WITH versions AS (
+       SELECT COALESCE(NULLIF((SELECT value FROM kb_meta WHERE key = 'current_version'), ''), 'unknown') AS service,
+              COALESCE(NULLIF((SELECT value FROM kb_meta WHERE key = 'canonical_shadow_content_hash'), ''), 'canonical-unavailable') AS canonical
+     )
+     INSERT INTO usage_events_v7 (
+       day, service_version, retrieval_projection, projection_version, event, client_class,
+       cohort, installation_hash, topic_hint, result_count, primary_result_kind, count
+     )
+     SELECT ?, service, ?, CASE WHEN ? = 'legacy' THEN service ELSE canonical END, ?, ?, ?, ?, ?, ?, ?, 1
+     FROM versions WHERE true
+     ON CONFLICT DO UPDATE SET count = count + 1`,
+  ).bind(day, retrievalProjection, retrievalProjection, event, identity.clientClass, identity.cohort,
+    installationHash, topicHint, resultCount, primaryResultKind);
+  if (!Object.keys(kindCounts).length) {
+    await usage.run();
+    return;
   }
-  await env.KB_DB.batch(updates);
+  const kinds = env.KB_DB.prepare(
+    `INSERT INTO usage_result_kinds_v2 (day, event, client_class, cohort, result_kind, count)
+     SELECT ?, ?, ?, ?, key, value FROM json_each(?) WHERE true
+     ON CONFLICT DO UPDATE SET count = count + excluded.count`,
+  ).bind(day, event, identity.clientClass, identity.cohort, JSON.stringify(kindCounts));
+  await env.KB_DB.batch([usage, kinds]);
 }
 
 async function recordCanaryUsageSummary(
@@ -4323,24 +4353,18 @@ async function recordCanaryUsageSummary(
   resultCount: number,
   primaryResultKind: string,
 ): Promise<void> {
-  await ensureTelemetryTables(env);
   const day = new Date().toISOString().slice(0, 10);
-  const projectionVersion = await currentRetrievalProjectionVersion(
-    env,
-    "canonical-canary",
-  );
   await env.KB_DB.prepare(
     `INSERT INTO canonical_canary_usage_v1 (
        day, projection_version, event, client_class, cohort,
        result_count, primary_result_kind, count
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+     ) VALUES (?, COALESCE(NULLIF((SELECT value FROM kb_meta WHERE key = 'canonical_shadow_content_hash'), ''), 'canonical-unavailable'), ?, ?, ?, ?, ?, 1)
      ON CONFLICT(
        day, projection_version, event, client_class, cohort,
        result_count, primary_result_kind
      ) DO UPDATE SET count = count + 1`,
   ).bind(
     day,
-    projectionVersion,
     event,
     identity.clientClass,
     identity.cohort,
@@ -4350,11 +4374,10 @@ async function recordCanaryUsageSummary(
 }
 
 async function telemetrySummary(env: ServiceEnv): Promise<JsonRecord> {
-  await ensureTelemetryTables(env);
   const [current, prior, legacy, currentZeroResults, priorZeroResults, legacyZeroResults, currentResultKinds, legacyResultKinds, currentFeedback, legacyFeedback, outcomes, installations] = await Promise.all([
     env.KB_DB.prepare(
     `SELECT day, event, client_class, cohort, result_count, primary_result_kind, SUM(count) AS count
-     FROM usage_events_v5
+     FROM usage_totals_history_v1
      GROUP BY day, event, client_class, cohort, result_count, primary_result_kind`
     ).all<JsonRecord>(),
     env.KB_DB.prepare(
@@ -4369,7 +4392,7 @@ async function telemetrySummary(env: ServiceEnv): Promise<JsonRecord> {
     ).all<JsonRecord>(),
     env.KB_DB.prepare(
     `SELECT day, cohort, topic_hint, SUM(count) AS count
-     FROM usage_events_v5
+     FROM usage_totals_history_v1
      WHERE result_count = 0 AND client_class <> 'eval' AND topic_hint <> 'unclassified'
      GROUP BY day, cohort, topic_hint`
     ).all<JsonRecord>(),
@@ -4415,7 +4438,7 @@ async function telemetrySummary(env: ServiceEnv): Promise<JsonRecord> {
     ).all<JsonRecord>(),
     env.KB_DB.prepare(
     `SELECT COUNT(DISTINCT installation_hash) AS count
-     FROM usage_events_v5
+     FROM usage_totals_history_v1
      WHERE installation_hash <> '' AND client_class <> 'eval'`
     ).first<JsonRecord>(),
   ]);
@@ -4440,7 +4463,7 @@ async function telemetrySummary(env: ServiceEnv): Promise<JsonRecord> {
     ["day", "client_class", "cohort", "result_id", "result_kind", "projection_version", "rating", "reason"],
     100,
   );
-  const mcpTransport = await mcpTransportSummary(env, false);
+  const mcpTransport = await mcpTransportSummary(env);
   const canaryUsage = await env.KB_DB.prepare(
     `SELECT day, projection_version, event, client_class, cohort,
             result_count, primary_result_kind, SUM(count) AS count
@@ -4495,7 +4518,7 @@ async function recordMcpTransportEvent(
 ): Promise<void> {
   const projectionVersion = await directMcpServerVersion(env);
   const day = new Date().toISOString().slice(0, 10);
-  const write = () => env.KB_DB.prepare(
+  await env.KB_DB.prepare(
       `INSERT INTO mcp_transport_events_v1
        (day, projection_version, endpoint, protocol_generation, operation_category, cohort, http_status, error_code, latency_bucket, response_size_bucket, response_size_basis, count)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
@@ -4514,18 +4537,6 @@ async function recordMcpTransportEvent(
       responseDetails.responseSizeBucket,
       responseDetails.responseSizeBasis,
     ).run();
-  try {
-    await write();
-  } catch (error) {
-    if (!isMissingMcpTransportTable(error)) throw error;
-    await ensureMcpTransportTable(env);
-    await write();
-  }
-}
-
-function isMissingMcpTransportTable(error: unknown): boolean {
-  const message = String(error || "").toLowerCase();
-  return message.includes("no such table") && message.includes("mcp_transport_events_v1");
 }
 
 function mcpTransportResponseDetails(
@@ -4683,8 +4694,7 @@ function mcpResponseSizeBucket(byteCount: number): string {
   return "gte_1_mib";
 }
 
-async function mcpTransportSummary(env: ServiceEnv, ensureTables = true): Promise<JsonRecord> {
-  if (ensureTables) await ensureMcpTransportTable(env);
+async function mcpTransportSummary(env: ServiceEnv): Promise<JsonRecord> {
   const [aggregateResult, recentResult, coverage] = await Promise.all([
     env.KB_DB.prepare(
       `SELECT projection_version, endpoint, protocol_generation, operation_category, cohort,
@@ -4808,410 +4818,6 @@ function mcpTransportDimensionCounts(rows: JsonRecord[], field: string): JsonRec
   );
 }
 
-// Bump the key when the telemetry migration changes. Older isolates keep their own marker.
-const TELEMETRY_READY_KEY = "telemetry_schema_ready_v1";
-
-async function ensureTelemetryTables(env: ServiceEnv): Promise<void> {
-  if (telemetryTablesReady) return;
-  if (!telemetryTablesSetupPromise) {
-    telemetryTablesSetupPromise = initializeTelemetryTables(env);
-  }
-  try {
-    await telemetryTablesSetupPromise;
-    telemetryTablesReady = true;
-  } catch (error) {
-    telemetryTablesSetupPromise = null;
-    throw error;
-  }
-}
-
-async function initializeTelemetryTables(env: ServiceEnv): Promise<void> {
-  try {
-    const ready = await env.KB_DB.prepare("SELECT value FROM kb_meta WHERE key = ?")
-      .bind(TELEMETRY_READY_KEY).first<{ value: string }>();
-    if (ready?.value === "1") return;
-  } catch (error) {
-    if (!/no such table: kb_meta\b/i.test(String(error))) throw error;
-    await env.KB_DB.prepare(
-      "CREATE TABLE IF NOT EXISTS kb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    ).run();
-  }
-  await createTelemetryTables(env);
-  await env.KB_DB.prepare("INSERT OR REPLACE INTO kb_meta (key, value) VALUES (?, '1')")
-    .bind(TELEMETRY_READY_KEY).run();
-}
-
-async function ensureMcpTransportTable(env: ServiceEnv): Promise<void> {
-  if (telemetryTablesReady || mcpTransportTableReady) return;
-  if (!mcpTransportTableSetupPromise) {
-    mcpTransportTableSetupPromise = env.KB_DB.prepare(
-      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'mcp_transport_events_v1'",
-    ).first().then(async (row) => {
-      if (!row) await createMcpTransportTable(env);
-    });
-  }
-  try {
-    await mcpTransportTableSetupPromise;
-    mcpTransportTableReady = true;
-  } catch (error) {
-    mcpTransportTableSetupPromise = null;
-    throw error;
-  }
-}
-
-async function createMcpTransportTable(env: ServiceEnv): Promise<void> {
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS mcp_transport_events_v1 (
-      day TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      endpoint TEXT NOT NULL,
-      protocol_generation TEXT NOT NULL,
-      operation_category TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      http_status INTEGER NOT NULL,
-      error_code TEXT NOT NULL,
-      latency_bucket TEXT NOT NULL,
-      response_size_bucket TEXT NOT NULL,
-      response_size_basis TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, projection_version, endpoint, protocol_generation, operation_category, cohort, http_status, error_code, latency_bucket, response_size_bucket, response_size_basis)
-    )`
-  ).run();
-}
-
-async function createTelemetryTables(env: ServiceEnv): Promise<void> {
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS canonical_canary_usage_v1 (
-      day TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      event TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      result_count INTEGER NOT NULL,
-      primary_result_kind TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(
-        day, projection_version, event, client_class, cohort,
-        result_count, primary_result_kind
-      )
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS usage_events_v6 (
-      day TEXT NOT NULL,
-      service_version TEXT NOT NULL,
-      retrieval_projection TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      event TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      installation_hash TEXT NOT NULL,
-      topic_hint TEXT NOT NULL,
-      result_count INTEGER NOT NULL,
-      primary_result_kind TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(
-        day, service_version, retrieval_projection, projection_version, event,
-        client_class, cohort, installation_hash, topic_hint, result_count,
-        primary_result_kind
-      )
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS usage_events_v5 (
-      day TEXT NOT NULL,
-      event TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      installation_hash TEXT NOT NULL,
-      topic_hint TEXT NOT NULL,
-      result_count INTEGER NOT NULL,
-      primary_result_kind TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, event, client_class, cohort, installation_hash, topic_hint, result_count, primary_result_kind)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS usage_events_v4 (
-      day TEXT NOT NULL,
-      event TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      topic_hint TEXT NOT NULL,
-      result_count INTEGER NOT NULL,
-      primary_result_kind TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, event, client_class, cohort, topic_hint, result_count, primary_result_kind)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS usage_result_kinds_v2 (
-      day TEXT NOT NULL,
-      event TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      result_kind TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, event, client_class, cohort, result_kind)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS usage_events_v3 (
-      day TEXT NOT NULL,
-      event TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      topic_hint TEXT NOT NULL,
-      result_count INTEGER NOT NULL,
-      primary_result_kind TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, event, client_class, topic_hint, result_count, primary_result_kind)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS usage_result_kinds (
-      day TEXT NOT NULL,
-      event TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      result_kind TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, event, client_class, result_kind)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS usage_events_v2 (
-      day TEXT NOT NULL,
-      event TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      query_hash TEXT NOT NULL,
-      topic_hint TEXT NOT NULL,
-      result_count INTEGER NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, event, client_class, query_hash, topic_hint, result_count)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS feedback_events_v3 (
-      day TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      result_id TEXT NOT NULL,
-      result_kind TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      rating INTEGER NOT NULL,
-      reason TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, client_class, cohort, result_id, projection_version, rating, reason)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS feedback_events_v2 (
-      day TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      result_id TEXT NOT NULL,
-      result_kind TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      rating INTEGER NOT NULL,
-      reason TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, client_class, result_id, projection_version, rating, reason)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS feedback_events (
-      day TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      result_id_hash TEXT NOT NULL,
-      rating INTEGER NOT NULL,
-      reason TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, client_class, result_id_hash, rating, reason)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS test_round_submissions_v1 (
-      day TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      automatic_status TEXT NOT NULL,
-      projection_matches_current INTEGER NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, projection_version, client_class, cohort, automatic_status, projection_matches_current)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS test_round_case_outcomes_v1 (
-      day TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      case_id TEXT NOT NULL,
-      category TEXT NOT NULL,
-      automatic_status TEXT NOT NULL,
-      outcome TEXT NOT NULL,
-      result_id TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, projection_version, client_class, cohort, case_id, automatic_status, outcome, result_id)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS test_round_funnel_v1 (
-      day TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      stage TEXT NOT NULL,
-      automatic_status TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, client_class, cohort, stage, automatic_status)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS hosted_evaluation_runs_v1 (
-      projection_version TEXT PRIMARY KEY,
-      evaluated_at TEXT NOT NULL,
-      status TEXT NOT NULL,
-      case_count INTEGER NOT NULL,
-      pass_count INTEGER NOT NULL,
-      fail_count INTEGER NOT NULL,
-      metrics_json TEXT NOT NULL,
-      client_version TEXT NOT NULL
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS outcome_events_v1 (
-      day TEXT NOT NULL,
-      installation_hash TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      result_id TEXT NOT NULL,
-      result_kind TEXT NOT NULL,
-      retrieval_projection TEXT NOT NULL DEFAULT 'legacy',
-      projection_version TEXT NOT NULL,
-      outcome TEXT NOT NULL,
-      reason_codes TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, installation_hash, client_class, cohort, result_id, projection_version, outcome, reason_codes)
-    )`
-  ).run();
-  await ensureOutcomeRetrievalProjectionColumn(env);
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS outcome_rate_v1 (
-      day TEXT NOT NULL,
-      installation_hash TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, installation_hash)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS retrieval_comparison_sessions_v1 (
-      comparison_id TEXT PRIMARY KEY,
-      created_at TEXT NOT NULL,
-      expires_at TEXT NOT NULL,
-      installation_hash TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      category TEXT NOT NULL,
-      legacy_projection_version TEXT NOT NULL,
-      canonical_projection_version TEXT NOT NULL,
-      option_a_projection TEXT NOT NULL,
-      legacy_result_ids_json TEXT NOT NULL,
-      canonical_result_ids_json TEXT NOT NULL,
-      submitted_at TEXT NOT NULL
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS retrieval_comparison_outcomes_v1 (
-      day TEXT NOT NULL,
-      comparison_id TEXT PRIMARY KEY,
-      installation_hash TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      category TEXT NOT NULL,
-      legacy_projection_version TEXT NOT NULL,
-      canonical_projection_version TEXT NOT NULL,
-      legacy_result_id TEXT NOT NULL,
-      canonical_result_id TEXT NOT NULL,
-      preference TEXT NOT NULL,
-      reason_codes TEXT NOT NULL,
-      count INTEGER NOT NULL
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS retrieval_comparison_funnel_v1 (
-      day TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      stage TEXT NOT NULL,
-      category TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, client_class, cohort, stage, category)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS retrieval_comparison_rate_v1 (
-      day TEXT NOT NULL,
-      installation_hash TEXT NOT NULL,
-      start_count INTEGER NOT NULL,
-      submit_count INTEGER NOT NULL,
-      PRIMARY KEY(day, installation_hash)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS lava_context_verifications_v1 (
-      day TEXT NOT NULL,
-      installation_hash TEXT NOT NULL,
-      client_class TEXT NOT NULL,
-      cohort TEXT NOT NULL,
-      context_id TEXT NOT NULL,
-      root_key TEXT NOT NULL,
-      rock_version TEXT NOT NULL,
-      observation TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, installation_hash, client_class, cohort, context_id, root_key, rock_version, observation, projection_version)
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS lava_context_verification_rate_v1 (
-      day TEXT NOT NULL,
-      installation_hash TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY(day, installation_hash)
-    )`
-  ).run();
-  await createMcpTransportTable(env);
-}
-
-async function ensureOutcomeRetrievalProjectionColumn(
-  env: ServiceEnv,
-): Promise<void> {
-  const columns = await env.KB_DB.prepare(
-    "PRAGMA table_info(outcome_events_v1)",
-  ).all<{ name: string }>();
-  if (
-    (columns.results || []).some(
-      (column) => column.name === "retrieval_projection",
-    )
-  ) {
-    return;
-  }
-  try {
-    await env.KB_DB.prepare(
-      "ALTER TABLE outcome_events_v1 ADD COLUMN retrieval_projection TEXT NOT NULL DEFAULT 'legacy'",
-    ).run();
-  } catch (error) {
-    const refreshed = await env.KB_DB.prepare(
-      "PRAGMA table_info(outcome_events_v1)",
-    ).all<{ name: string }>();
-    if (
-      !(refreshed.results || []).some(
-        (column) => column.name === "retrieval_projection",
-      )
-    ) {
-      throw error;
-    }
-  }
-}
 
 async function submitFeedback(request: Request, env: ServiceEnv, forcedClientClass = ""): Promise<JsonRecord> {
   const body = await request.json<JsonRecord>();
@@ -5235,7 +4841,6 @@ async function submitFeedback(request: Request, env: ServiceEnv, forcedClientCla
   if (!result) {
     throw new Error("feedback result_id was not found");
   }
-  await ensureTelemetryTables(env);
   const day = new Date().toISOString().slice(0, 10);
   const identity = telemetryIdentity(request, forcedClientClass);
   const projectionVersion = await currentRetrievalProjectionVersion(
@@ -5299,7 +4904,6 @@ async function submitOutcome(request: Request, env: ServiceEnv, forcedClientClas
     throw new PublicRequestError(400, "unknown_result_id", "The outcome result_id was not found in the public projection");
   }
 
-  await ensureTelemetryTables(env);
   const day = new Date().toISOString().slice(0, 10);
   const installationHash = await sha256Hex(`rock-kb-installation-v1:${identity.installationId}`);
   await env.KB_DB.prepare(
@@ -5389,7 +4993,6 @@ async function startRetrievalComparison(request: Request, env: ServiceEnv, force
     throw new PublicRequestError(400, "invalid_filter", "rock_version and kind must use their bounded public values");
   }
   await requireRetrievalProjectionAccess(request, env, "canonical-canary", forcedClientClass);
-  await ensureTelemetryTables(env);
 
   const now = new Date();
   const day = now.toISOString().slice(0, 10);
@@ -5509,7 +5112,6 @@ async function submitRetrievalComparison(request: Request, env: ServiceEnv, forc
   reasonCodes.sort();
 
   await requireRetrievalProjectionAccess(request, env, "canonical-canary", forcedClientClass);
-  await ensureTelemetryTables(env);
   const installationHash = await sha256Hex(`rock-kb-installation-v1:${identity.installationId}`);
   const session = await env.KB_DB.prepare(
     `SELECT comparison_id, expires_at, installation_hash, client_class, cohort, category,
@@ -5636,7 +5238,6 @@ async function submitLavaContextVerification(request: Request, env: ServiceEnv, 
     throw new PublicRequestError(400, "unknown_context_root", "The context_id and root_key pair was not found in the public Lava context directory");
   }
 
-  await ensureTelemetryTables(env);
   const day = new Date().toISOString().slice(0, 10);
   const installationHash = await sha256Hex(`rock-kb-installation-v1:${identity.installationId}`);
   const projectionVersion = await currentVersion(env);
@@ -5717,7 +5318,6 @@ async function recordTestRoundFunnel(
   request: Request,
   forcedClientClass = "",
 ): Promise<void> {
-  await ensureTelemetryTables(env);
   const identity = telemetryIdentity(request, forcedClientClass);
   const day = new Date().toISOString().slice(0, 10);
   await env.KB_DB.prepare(
@@ -5745,7 +5345,6 @@ async function submitTestRoundReview(request: Request, env: ServiceEnv, forcedCl
   }
   const body = await readBoundedJson(request, TEST_ROUND_REVIEW_MAX_BYTES, { label: "Test-round review", tooLargeCode: "test_round_review_too_large" });
   const review = await validateTestRoundReview(body, env);
-  await ensureTelemetryTables(env);
   const day = new Date().toISOString().slice(0, 10);
   const retrievalProjection = await activeRetrievalProjection(env);
   const currentProjection = await currentRetrievalProjectionVersion(
@@ -5870,7 +5469,6 @@ async function submitIssueReport(request: Request, env: ServiceEnv, forcedClient
     report.http_status,
     report.error_code,
   ]));
-  await ensureIssueReportTables(env);
   await enforceStoredIssueRateLimit(env, fingerprint);
 
   const reportId = `kbir_${fingerprint.slice(0, 24)}`;
@@ -6046,39 +5644,6 @@ async function enforceNativeIssueRateLimit(request: Request, env: ServiceEnv): P
   }
 }
 
-async function ensureIssueReportTables(env: ServiceEnv): Promise<void> {
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS issue_reports_v1 (
-      report_id TEXT PRIMARY KEY,
-      fingerprint TEXT NOT NULL UNIQUE,
-      failure_type TEXT NOT NULL,
-      operation TEXT NOT NULL,
-      projection_version TEXT NOT NULL,
-      result_id TEXT NOT NULL,
-      http_status INTEGER,
-      error_code TEXT NOT NULL,
-      description TEXT NOT NULL,
-      redaction_attested INTEGER NOT NULL,
-      first_client_class TEXT NOT NULL,
-      first_client_version TEXT NOT NULL,
-      last_client_class TEXT NOT NULL,
-      last_client_version TEXT NOT NULL,
-      first_reported_at TEXT NOT NULL,
-      last_reported_at TEXT NOT NULL,
-      occurrence_count INTEGER NOT NULL,
-      review_status TEXT NOT NULL,
-      github_issue_url TEXT NOT NULL
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS issue_report_rate_v1 (
-      bucket TEXT PRIMARY KEY,
-      window_start TEXT NOT NULL,
-      count INTEGER NOT NULL
-    )`
-  ).run();
-}
-
 async function enforceStoredIssueRateLimit(env: ServiceEnv, fingerprint: string): Promise<void> {
   const now = new Date();
   const windowStart = `${now.toISOString().slice(0, 16)}:00.000Z`;
@@ -6175,7 +5740,6 @@ function queryTopicHint(query: string): string {
 }
 
 async function sourceOperationsSnapshot(env: ServiceEnv, asOf = new Date()): Promise<JsonRecord> {
-  await ensureSourceOperationsTables(env);
   const [workflowResult, sourceResult, issueProjection, ideaProjection, metadata] = await Promise.all([
     env.KB_DB.prepare(
       `SELECT workflow_id, run_id, run_url, observed_at, status, maximum_age_hours, source_count,
@@ -6510,47 +6074,6 @@ async function rockIssueCatalogFreshness(env: ServiceEnv, asOf = new Date()): Pr
   return asRecord(operations.rock_issues);
 }
 
-async function ensureSourceOperationsTables(env: ServiceEnv): Promise<void> {
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS source_workflow_runs_v1 (
-      workflow_id TEXT PRIMARY KEY,
-      run_id TEXT NOT NULL,
-      run_url TEXT NOT NULL,
-      observed_at TEXT NOT NULL,
-      status TEXT NOT NULL,
-      maximum_age_hours REAL NOT NULL,
-      source_count INTEGER NOT NULL,
-      content_hash TEXT NOT NULL,
-      counts_json TEXT NOT NULL,
-      blocking_source_ids_json TEXT NOT NULL
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS source_freshness_state_v1 (
-      source_id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      cadence TEXT NOT NULL,
-      maximum_age_hours REAL,
-      last_checked_at TEXT NOT NULL,
-      content_changed_at TEXT NOT NULL,
-      result_count INTEGER NOT NULL,
-      content_hash TEXT NOT NULL,
-      check_status TEXT NOT NULL,
-      status TEXT NOT NULL,
-      observed_at TEXT NOT NULL,
-      workflow_id TEXT NOT NULL
-    )`
-  ).run();
-  await env.KB_DB.prepare(
-    `CREATE TABLE IF NOT EXISTS source_content_hash_contract_v1 (
-      source_id TEXT NOT NULL,
-      content_hash TEXT NOT NULL,
-      algorithm TEXT NOT NULL,
-      PRIMARY KEY(source_id, content_hash)
-    )`
-  ).run();
-}
-
 function hoursSince(asOf: Date, value: unknown): number | null {
   const timestamp = Date.parse(String(value || ""));
   if (!Number.isFinite(timestamp)) return null;
@@ -6608,7 +6131,6 @@ async function operationsDashboard(env: ServiceEnv): Promise<JsonRecord> {
 }
 
 async function retrievalComparisonDashboard(env: ServiceEnv): Promise<JsonRecord> {
-  await ensureTelemetryTables(env);
   await purgeExpiredRetrievalComparisonSessions(env);
   const [funnelResult, outcomeResult, installationResult] = await Promise.all([
     env.KB_DB.prepare(
@@ -6704,7 +6226,6 @@ function summarizeRetrievalComparisonScope(funnelRows: JsonRecord[], outcomeRows
 }
 
 async function fieldValidationDashboard(env: ServiceEnv): Promise<JsonRecord> {
-  await ensureTelemetryTables(env);
   const activeProjection = await activeRetrievalProjection(env);
   const serviceVersion = await currentVersion(env);
   const activeProjectionVersion = activeProjection === "legacy"
@@ -6714,7 +6235,7 @@ async function fieldValidationDashboard(env: ServiceEnv): Promise<JsonRecord> {
     env.KB_DB.prepare(
       `SELECT day, service_version, retrieval_projection, projection_version, event, client_class,
               cohort, topic_hint, result_count, primary_result_kind, SUM(count) AS count
-       FROM usage_events_v6
+       FROM usage_version_history_v1
        WHERE client_class <> 'eval' AND cohort NOT IN ('evaluation', 'maintainer')
        GROUP BY day, service_version, retrieval_projection, projection_version, event,
                 client_class, cohort, topic_hint, result_count, primary_result_kind`
@@ -6727,7 +6248,7 @@ async function fieldValidationDashboard(env: ServiceEnv): Promise<JsonRecord> {
     ).all<JsonRecord>(),
     env.KB_DB.prepare(
       `SELECT COUNT(DISTINCT installation_hash) AS count
-       FROM usage_events_v5
+       FROM usage_totals_history_v1
        WHERE installation_hash <> '' AND client_class <> 'eval' AND cohort NOT IN ('evaluation', 'maintainer')`
     ).first<JsonRecord>(),
     env.KB_DB.prepare(
@@ -6761,8 +6282,9 @@ async function fieldValidationDashboard(env: ServiceEnv): Promise<JsonRecord> {
       cohorts_included: ["community", "external-test", "unattributed"],
     },
     coverage: {
-      event_schema: "usage_events_v6",
-      historical_event_schemas_included: false,
+      event_schema: "usage_events_v7",
+      historical_event_schemas_included: true,
+      included_event_schemas: ["usage_events_v6", "usage_events_v7"],
       service_version: serviceVersion,
       active_retrieval_projection: activeProjection,
       active_projection_version: activeProjectionVersion,
@@ -6891,7 +6413,6 @@ function weightedCount(rows: JsonRecord[]): number {
 }
 
 async function testRoundDashboard(env: ServiceEnv): Promise<JsonRecord> {
-  await ensureTelemetryTables(env);
   const [submissions, outcomes, funnel, currentFeedback, legacyFeedback] = await Promise.all([
     env.KB_DB.prepare(
       `SELECT day, projection_version, client_class, cohort, automatic_status, projection_matches_current, SUM(count) AS count
@@ -6969,7 +6490,6 @@ async function testRoundDashboard(env: ServiceEnv): Promise<JsonRecord> {
 }
 
 async function hostedEvaluationSummary(env: ServiceEnv): Promise<JsonRecord> {
-  await ensureTelemetryTables(env);
   const row = await env.KB_DB.prepare(
     `SELECT projection_version, evaluated_at, status, case_count, pass_count, fail_count, metrics_json, client_version
      FROM hosted_evaluation_runs_v1
@@ -7009,7 +6529,6 @@ async function hostedEvaluationSummary(env: ServiceEnv): Promise<JsonRecord> {
 }
 
 async function issueReportDashboard(env: ServiceEnv): Promise<JsonRecord> {
-  await ensureIssueReportTables(env);
   const result = await env.KB_DB.prepare(
     `SELECT report_id, failure_type, operation, projection_version, result_id, http_status,
             error_code, description, first_client_class, first_client_version,

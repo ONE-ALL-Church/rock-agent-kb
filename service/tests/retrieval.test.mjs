@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { Miniflare } from "miniflare";
+import { installTelemetryFixture } from "../tools/telemetry-fixture.mjs";
 import { MockAgent } from "undici";
 
 const WORKER_BUNDLE = "dist/dry-run/index.js";
@@ -1508,6 +1509,37 @@ test("search applies eligibility before limiting ranked candidates", async () =>
   }
 });
 
+test("ranking rows reuse public metadata within a release but never reuse snippets or previous releases", async () => {
+  const mf = await buildWorker();
+  try {
+    const db = await mf.getD1Database("KB_DB");
+    await db.prepare("INSERT OR REPLACE INTO kb_meta VALUES ('current_version', '1111111111111111')").run();
+    const sql = readFileSync("search-ranking-rows.sql", "utf8")
+      .replaceAll("__SOURCE_TABLE__", "search_rows").replaceAll("__RANKING_TABLE__", "search_ranking_rows");
+    for (const statement of sql.split(";").filter((s) => s.trim())) await db.prepare(statement).run();
+    const id = "claim:claim:abc123";
+    const body = "alphaedge " + "filler ".repeat(90) + "omegaedge";
+    await db.prepare("UPDATE search_rows_fts SET body = ? WHERE id = ?").bind(body, id).run();
+    const find = async (q) => {
+      const response = await mf.dispatchFetch("https://kb.example.test/search?q=" + q);
+      assert.equal(response.status, 200);
+      return (await response.json()).results.find((row) => row.id === id);
+    };
+    const first = await find("alphaedge");
+    assert.match(first.snippet, /alphaedge/);
+    // Instrument a would-be second fetch. Real releases change rows and version atomically.
+    await db.prepare("UPDATE search_ranking_rows SET title = 'Replacement title' WHERE id = ?").bind(id).run();
+    const second = await find("omegaedge");
+    assert.equal(second.title, first.title);
+    assert.match(second.snippet, /omegaedge/);
+    assert.doesNotMatch(second.snippet, /alphaedge/);
+    await db.prepare("UPDATE kb_meta SET value = '2222222222222222' WHERE key = 'current_version'").run();
+    assert.equal((await find("omegaedge")).title, "Replacement title");
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("winner-only FTS snippets preserve the matching passage for compact and full search", async () => {
   const mf = await buildWorker();
   try {
@@ -2763,8 +2795,8 @@ test("telemetry separates evaluation traffic and records structured feedback wit
     const db = await mf.getD1Database("KB_DB");
     const query = "WHERE event = 'search' AND client_class = 'cli' AND cohort = 'external-test'";
     const legacyUsage = await db.prepare(`SELECT count FROM usage_events_v5 ${query}`).first();
-    const canonicalUsage = await db.prepare(`SELECT count, projection_version FROM usage_events_v6 ${query}`).first();
-    assert.equal(legacyUsage.count, 1);
+    const canonicalUsage = await db.prepare(`SELECT count, projection_version FROM usage_events_v7 ${query}`).first();
+    assert.equal(legacyUsage, null);
     assert.deepEqual(canonicalUsage, { count: 1, projection_version: "test-version" });
     assert.equal(telemetry.adoption_rows.some((row) => row.event === "result_get" && row.client_class === "cli" && row.primary_result_kind === "claim"), true);
     assert.equal(telemetry.adoption_rows.some((row) => row.event === "recipe_get" && row.client_class === "cli" && row.primary_result_kind === "recipe"), true);
@@ -2904,8 +2936,9 @@ test("opted-in outcomes feed a privacy-bounded field-validation funnel and revie
     assert.equal(dashboard.schema, "rock-kb-operations-dashboard-v5");
     assert.equal(dashboard.field_validation.default_scope.evaluation_traffic_included, false);
     assert.equal(dashboard.field_validation.default_scope.maintainer_traffic_included, false);
-    assert.equal(dashboard.field_validation.coverage.event_schema, "usage_events_v6");
-    assert.equal(dashboard.field_validation.coverage.historical_event_schemas_included, false);
+    assert.equal(dashboard.field_validation.coverage.event_schema, "usage_events_v7");
+    assert.equal(dashboard.field_validation.coverage.historical_event_schemas_included, true);
+    assert.deepEqual(dashboard.field_validation.coverage.included_event_schemas, ["usage_events_v6", "usage_events_v7"]);
     assert.equal(dashboard.field_validation.coverage.service_version, "test-version");
     assert.equal(dashboard.field_validation.coverage.historical_review_signal_count, 11);
     assert.equal(dashboard.field_validation.funnel.search_count, 3);
@@ -2942,25 +2975,10 @@ test("opted-in outcomes feed a privacy-bounded field-validation funnel and revie
   }
 });
 
-test("outcome telemetry migrates existing rows to an explicit retrieval projection", async () => {
+test("outcome telemetry records an explicit retrieval projection", async () => {
   const mf = await buildWorker();
   try {
     const db = await mf.getD1Database("KB_DB");
-    await db.prepare(
-      `CREATE TABLE outcome_events_v1 (
-        day TEXT NOT NULL,
-        installation_hash TEXT NOT NULL,
-        client_class TEXT NOT NULL,
-        cohort TEXT NOT NULL,
-        result_id TEXT NOT NULL,
-        result_kind TEXT NOT NULL,
-        projection_version TEXT NOT NULL,
-        outcome TEXT NOT NULL,
-        reason_codes TEXT NOT NULL,
-        count INTEGER NOT NULL,
-        PRIMARY KEY(day, installation_hash, client_class, cohort, result_id, projection_version, outcome, reason_codes)
-      )`,
-    ).run();
     const installationId = `rkbi_${"e".repeat(43)}`;
     const response = await mf.dispatchFetch(
       "https://kb.example.test/outcomes",
@@ -3539,7 +3557,7 @@ async function buildWorker(options = {}) {
   });
   try {
     const db = await mf.getD1Database("KB_DB");
-    await db.prepare("CREATE TABLE kb_meta (key TEXT PRIMARY KEY, value TEXT)").run();
+    await installTelemetryFixture(db);
     await db.prepare("INSERT INTO kb_meta (key, value) VALUES ('current_version', 'test-version')").run();
     await db.prepare("INSERT INTO kb_meta (key, value) VALUES ('rock_issue_catalog_content_hash', ?)")
       .bind(ISSUE_FIXTURE_CATALOG_HASH).run();

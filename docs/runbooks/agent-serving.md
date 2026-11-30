@@ -80,12 +80,13 @@ Apply the projection only when Cloudflare credentials and bindings are configure
 uv run kb deploy-service --apply --env production --database rock-agent-kb --bucket rock-agent-kb-artifacts
 ```
 
-`--apply` reads `/health`, selects the inactive fixed R2 slot (`slots/a` or
-`slots/b`), uploads all shards there, deploys Worker code that understands both
-slots and legacy version prefixes, and then updates D1 metadata to switch the
-active projection. It fails closed when current slot state cannot be read.
-This bounds future artifact storage to two projections while retaining a
-legacy fallback during migration.
+`--apply` compares hosted health with the target D1 database before writing.
+A completed release stores a receipt for the exact projection and R2 artifacts.
+A Worker-only change reuses both when their hashes match the receipt.
+Changed R2 artifacts go into the inactive slot. Changed D1 inputs require a new seed.
+A missing receipt requires one full seed. Conflicting versions or slots stop deployment.
+The two R2 slots keep storage bounded. Telemetry schema changes run during
+deployment, never during search.
 
 After the hosted smoke test confirms a slot-backed deployment, run:
 
@@ -375,11 +376,11 @@ uv run kb eval-service --base-url https://rock-agent-kb.oneandall.church --first
 ```
 
 The gate requires all 168 tracked cases and disables timeout retries. It rejects
-unavailable queries and ranking failures separately. Never count a later pass
-as the first run. If requests return HTTP 500, compare the Worker errors and D1
-query costs in the release window before retrying. The deployment workflow records
-completed passing and failing summaries in the dashboard. It stores counts
-and metrics, not query text.
+unavailable queries and ranking failures separately. It checks the hosted
+reader against the build and retains the sanitized report for seven days.
+Never count a later pass as the first run. If requests return HTTP 500, check
+Worker errors, D1 query costs, and the seed write count in the release window.
+The dashboard stores counts and metrics, not query text.
 
 Before merge or deployment, run the same evaluation set against an isolated
 local Worker and production-size D1 projection:

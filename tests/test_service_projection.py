@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -662,6 +666,49 @@ def test_build_service_projection_version_ignores_generated_timestamp(monkeypatc
     assert first.version == second.version
 
 
+def test_real_release_builds_have_identical_r2_bytes_and_public_documents(tmp_path):
+    from rock_kb.publish import public_export_manifest
+
+    def sha(path):
+        with path.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+
+    expected_docs = {row["path"]: row["sha256"] for row in public_export_manifest()["files"]}
+    builds = []
+    for i, slot in enumerate(("slots/a", "slots/b"), 1):
+        directory = tmp_path / str(i)
+        timestamp = f"2026-06-0{i}T00:00:00+00:00"
+        subprocess.run(
+            [sys.executable, "-c",
+             "import sys; from pathlib import Path; from rock_kb.service_projection import build_service_projection;"
+             "build_service_projection(Path(sys.argv[1]), artifact_prefix=sys.argv[2])", str(directory), slot],
+            cwd=service_projection.REPO_ROOT, check=True, env={
+                **os.environ, "PYTHONPATH": str(service_projection.REPO_ROOT / "src"),
+                "ROCK_KB_GENERATED_AT": timestamp, "PYTHONHASHSEED": str(i),
+            },
+        )
+        projection = json.loads((directory / "projection.json").read_text())
+        assert projection["generated_at"] == timestamp and projection["artifact_prefix"] == slot
+        assert len(projection["version"]) == 64
+        docs = directory / "artifacts"
+        assert {p.relative_to(docs).as_posix(): sha(p) for p in docs.rglob("*") if p.is_file()} == expected_docs
+        shadow = directory / "canonical-shadow/v1"
+        upload_files = sorted((directory / "artifact-shards").glob("*.json")) + [shadow / "manifest.json"]
+        manifest = json.loads((shadow / "manifest.json").read_text())
+        for artifact in manifest["artifacts"]:
+            path = shadow / artifact["r2_path"]
+            with path.open("rb") as handle:
+                header = handle.read(10)
+            assert header[:2] == b"\x1f\x8b" and header[4:8] == b"\0" * 4
+            assert sha(path) == artifact["compressed_sha256"]
+            upload_files.append(path)
+        builds.append((
+            {p.relative_to(directory).as_posix(): sha(p) for p in upload_files},
+            projection["artifact_digest"], projection["canonical_shadow_hash"], projection["version"],
+        ))
+    assert builds[0] == builds[1]
+
+
 def test_build_d1_seed_sql_bounds_large_search_bodies():
     sql = build_d1_seed_sql(
         version="abc123",
@@ -1302,29 +1349,145 @@ def test_apply_projection_uploads_canonical_shadow_before_worker_and_d1(
     ]
 
 
-def test_select_deploy_artifact_prefix_uses_inactive_slot_and_legacy_migration(monkeypatch):
-    monkeypatch.setattr(service_projection, "request_json", lambda url: {"status": "ok", "version": "old"})
-    assert service_projection.select_deploy_artifact_prefix(base_url="https://kb.test") == "slots/a"
+@pytest.fixture
+def local_deployer(monkeypatch, tmp_path):
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("CREATE TABLE kb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+                     "INSERT INTO kb_meta VALUES ('current_version','legacy'), ('artifact_prefix','slots/a');")
+    monkeypatch.setattr(service_projection, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(service_projection, "SERVICE_DIST_DIR", tmp_path / "dist")
+    monkeypatch.setattr(service_projection, "ARTIFACT_SHARD_PREFIX_LENGTH", 1)
+    monkeypatch.delenv("ROCK_KB_ARTIFACT_PREFIX", raising=False)
+    monkeypatch.setattr(service_projection, "public_export_manifest", lambda: {"files": [{"path": "a"}]})
+    monkeypatch.setattr(service_projection, "public_export_text_for_public_path", lambda p: "unchanged")
+    monkeypatch.setattr(service_projection, "build_search_rows", lambda: [])
+    monkeypatch.setattr(service_projection, "load_org_registry", lambda: [])
+    monkeypatch.setattr(service_projection, "build_canonical_service_shadow", lambda **kw: dict(
+        content_hash="a" * 64, search_row_count=0, knowledge_unit_count=0, artifact_count=0,
+    ))
+    monkeypatch.setattr(service_projection, "read_d1_rows", lambda database, env, sql: [dict(row) for row in db.execute(sql)])
 
-    monkeypatch.setattr(
-        service_projection,
-        "request_json",
-        lambda url: {"status": "ok", "version": "current", "artifact_prefix": "slots/a"},
-    )
-    assert service_projection.select_deploy_artifact_prefix(base_url="https://kb.test") == "slots/b"
-    assert service_projection.select_deploy_artifact_prefix(base_url="", override="slots/a") == "slots/a"
+    def health(url):
+        meta = dict(db.execute("SELECT key, value FROM kb_meta"))
+        return {"status": "ok", "version": meta["current_version"], "artifact_prefix": meta["artifact_prefix"]}
+
+    monkeypatch.setattr(service_projection, "request_json", health)
+    commands = []
+
+    def run(command, cwd):
+        commands.append(command)
+        if "--file" in command and "d1" in command:
+            db.executescript(Path(command[command.index("--file") + 1]).read_text())
+
+    monkeypatch.setattr(service_projection, "run", run)
+    monkeypatch.setattr(service_projection, "run_with_retries", run)
+
+    def deploy(bucket="test"):
+        commands.clear()
+        return service_projection.deploy_service_projection(apply=True, base_url="https://example.test", bucket=bucket, env="test")
+
+    yield deploy, db, commands
+    db.close()
 
 
-def test_select_deploy_artifact_prefix_fails_closed_for_unknown_or_missing_state(monkeypatch):
-    monkeypatch.setattr(
-        service_projection,
-        "request_json",
-        lambda url: {"status": "ok", "artifact_prefix": "unexpected/current"},
-    )
-    with pytest.raises(RuntimeError, match="Unsupported active artifact prefix"):
-        service_projection.select_deploy_artifact_prefix(base_url="https://kb.test")
-    with pytest.raises(RuntimeError, match="ROCK_KB_BASE_URL"):
-        service_projection.select_deploy_artifact_prefix(base_url="")
+def test_worker_only_deploy_and_schema_rollback(local_deployer, monkeypatch):
+    deploy, db, commands = local_deployer
+    monkeypatch.setattr(service_projection, "generated_at_iso", lambda: "release-one")
+    first = deploy()
+    assert first["artifact_prefix"] == "slots/b"
+    assert first["d1_seed_applied"] and first["artifacts_uploaded"]
+    monkeypatch.setattr(service_projection, "generated_at_iso", lambda: "release-two")
+    same = deploy()
+    assert same["version"] == first["version"] and len(same["version"]) == 64
+    assert not same["d1_seed_applied"] and not same["artifacts_uploaded"]
+    assert commands == [["npx", "wrangler", "deploy", "--env", "test"]]
+    assert dict(db.execute("SELECT key, value FROM kb_meta"))["generated_at"] == "release-one"
+
+    ranking_sql = service_projection.search_ranking_seed_sql
+    with monkeypatch.context() as patch:
+        patch.setattr(service_projection, "search_ranking_seed_sql", lambda t: ranking_sql(t) + f"\nCREATE INDEX changed_{t} ON {t}(kind);")
+        migrated = deploy()
+        assert migrated["version"] != first["version"]
+        assert migrated["d1_seed_applied"] and not migrated["artifacts_uploaded"]
+        assert migrated["artifact_prefix"] == same["artifact_prefix"]
+        assert db.execute("SELECT name FROM sqlite_schema WHERE name='changed_search_rows'").fetchone()
+
+    rollback = deploy()
+    assert rollback["version"] == first["version"]
+    assert rollback["d1_seed_applied"] and not rollback["artifacts_uploaded"]
+    assert not db.execute("SELECT name FROM sqlite_schema WHERE name='changed_search_rows'").fetchone()
+
+
+def test_row_and_r2_changes_and_stale_receipt(local_deployer, monkeypatch):
+    deploy, db, _ = local_deployer
+    first = deploy()
+    monkeypatch.setattr(service_projection, "load_org_registry", lambda: [{"org_id": "test", "observed_at": "actual-source-time"}])
+    rows = deploy()
+    assert rows["version"] != first["version"]
+    assert rows["d1_seed_applied"] and not rows["artifacts_uploaded"]
+    assert rows["artifact_prefix"] == "slots/b"
+    monkeypatch.setattr(service_projection, "public_export_text_for_public_path", lambda p: "changed bytes")
+    artifacts = deploy()
+    assert artifacts["artifact_prefix"] == "slots/a"
+    assert artifacts["d1_seed_applied"] and artifacts["artifacts_uploaded"]
+    assert artifacts["artifact_digest"] != rows["artifact_digest"]
+    # Older seeds leave unrelated kb_meta keys behind. Never trust such a receipt.
+    db.execute("UPDATE kb_meta SET value='legacy' WHERE key='current_version'")
+    restored = deploy()
+    assert restored["d1_seed_applied"] and restored["artifacts_uploaded"]
+    assert restored["artifact_prefix"] == "slots/b"
+    changed_bucket = deploy("other")
+    assert changed_bucket["d1_seed_applied"] and changed_bucket["artifacts_uploaded"]
+    assert changed_bucket["artifact_prefix"] == "slots/a"
+
+
+def test_inconsistent_health_or_active_slot_override_stops_before_writes(local_deployer, monkeypatch):
+    deploy, db, commands = local_deployer
+    monkeypatch.setenv("ROCK_KB_ARTIFACT_PREFIX", "slots/a")
+    with pytest.raises(RuntimeError, match="inactive slot"):
+        deploy()
+    monkeypatch.delenv("ROCK_KB_ARTIFACT_PREFIX")
+    db.execute("UPDATE kb_meta SET value='unexpected/current' WHERE key='artifact_prefix'")
+    with pytest.raises(RuntimeError, match="Unsupported active"):
+        deploy()
+    monkeypatch.setattr(service_projection, "request_json", lambda url: {"status": "ok", "version": "unrelated"})
+    with pytest.raises(RuntimeError, match="disagrees"):
+        deploy()
+    assert not commands
+
+
+def test_explicit_bootstrap_requires_empty_target(local_deployer):
+    _, db, commands = local_deployer
+    kwargs = dict(base_url="", override="slots/a", database="test", env="test")
+    with pytest.raises(RuntimeError, match="empty D1"):
+        service_projection.deployment_preflight(**kwargs)
+    db.execute("DROP TABLE kb_meta")
+    assert service_projection.deployment_preflight(**kwargs) == (None, "slots/a")
+    assert not commands
+
+
+@pytest.mark.parametrize("payload", [[], {"success": True}, [{"success": False, "results": []}], [{"success": True}]])
+def test_failed_d1_read_is_not_evidence_of_an_empty_target(monkeypatch, payload):
+    def read(command, **kwargs):
+        assert "--remote" in command and "--json" in command and kwargs["check"] is True
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload))
+
+    monkeypatch.setattr(subprocess, "run", read)
+    with pytest.raises(RuntimeError, match="successful result"):
+        service_projection.deployment_preflight(base_url="", override="slots/a", database="test", env="test")
+
+
+def test_interrupted_seed_without_final_receipt_cannot_authorize_reuse(local_deployer):
+    deploy, db, _ = local_deployer
+    first = deploy()
+    sql = Path(first["sql_path"]).read_text()
+    prefix, completion = sql.rsplit("INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('projection_receipt_v1'", 1)
+    assert completion.strip().endswith(");")
+    db.executescript(prefix)
+    assert not db.execute("SELECT 1 FROM kb_meta WHERE key='projection_receipt_v1'").fetchone()
+    retry = deploy()
+    assert retry["d1_seed_applied"] and retry["artifacts_uploaded"]
 
 
 def test_configure_bounded_artifact_retention_preserves_other_rules(monkeypatch):

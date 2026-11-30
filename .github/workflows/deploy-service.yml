@@ -130,8 +130,10 @@ jobs:
           : "${ROCK_KB_BASE_URL:?Hosted smoke requires ROCK_KB_BASE_URL}"
           uv run kb eval-service --base-url "${ROCK_KB_BASE_URL}" --first-hosted-smoke \
             --limit 5 --target-rank 2 --concurrency 6 --output "${RUNNER_TEMP}/hosted-evaluation.json"
-      - name: Retain failed first smoke diagnostics
-        if: ${{ failure() && steps.first_smoke.outcome == 'failure' }}
+          jq -en --slurpfile report "${RUNNER_TEMP}/hosted-evaluation.json" --slurpfile built service/dist/projection.json \
+            '$report[0].projection_version == (if $report[0].retrieval_projection == "canonical" then $built[0].canonical_shadow_hash else $built[0].version end)'
+      - name: Retain first smoke evidence
+        if: ${{ !cancelled() && (steps.first_smoke.outcome == 'success' || steps.first_smoke.outcome == 'failure') }}
         uses: actions/upload-artifact@v7
         with:
           name: first-hosted-smoke-diagnostics
@@ -146,6 +148,9 @@ jobs:
           import json
 
           payload = json.load(open("/tmp/health.json", encoding="utf-8"))
+          built = json.load(open("service/dist/projection.json", encoding="utf-8"))
+          assert payload["version"] == built["version"]
+          assert payload["artifact_prefix"] == built["artifact_prefix"]
           shadow = payload.get("canonical_shadow") or {}
           active = shadow.get("active_retrieval_projection")
           search = json.load(open("/tmp/default-search.json", encoding="utf-8"))
