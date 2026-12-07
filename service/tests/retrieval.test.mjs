@@ -625,6 +625,9 @@ test("full search, exact claim lookup, and MCP progressive tools work", async ()
     assert.equal(toolNames.includes("kb_get_freshness"), true);
     assert.equal(toolsResponse.result.tools.find((tool) => tool.name === "kb_search").annotations.readOnlyHint, true);
     assert.equal(toolsResponse.result.tools.find((tool) => tool.name === "kb_submit").annotations.readOnlyHint, false);
+    const submitSchema = toolsResponse.result.tools.find((tool) => tool.name === "kb_submit").inputSchema;
+    assert.equal(submitSchema.properties.bundle.type, "array");
+    assert.equal(submitSchema.properties.bundle.items.type, "object");
     assert.equal(toolsResponse.result.tools.find((tool) => tool.name === "kb_compare_retrieval").annotations.readOnlyHint, false);
 
     const callResponse = await mcp(mf, "tools/call", { name: "kb_get_claim", arguments: { claim_id: "claim:abc123" } });
