@@ -4,9 +4,9 @@ This directory routes agents to public Rock core and mobile issue metadata witho
 
 ## Current Catalog
 
-- Issues: `6099`
-- Source updated through: `2026-11-27T18:50:06Z`
-- Timelines captured: `908` (`14.89%`)
+- Issues: `6128`
+- Source updated through: `2026-12-11T23:45:58Z`
+- Timelines captured: `938` (`15.31%`)
 - Issues linked to official release notes: `2635`
 - Reviewed public enrichments: `28`
 - Reviewed issues: `28`
