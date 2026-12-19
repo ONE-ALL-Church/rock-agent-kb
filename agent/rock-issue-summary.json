@@ -1,25 +1,25 @@
 {
-  "catalog_content_hash": "de148305c2d0f83fe906295f7995d61cd1c13facfabf81497f8805b06e1407aa",
+  "catalog_content_hash": "5a66b829d632fdf0897cbff77b2d99c03175ae82807a825c6138c34ff3c2b2c7",
   "claim_tier": "routing_context_only",
   "components": {
-    "mobile_shell": 150,
-    "rock_core": 5949
+    "mobile_shell": 158,
+    "rock_core": 5982
   },
   "evidence_states": {
-    "commit_linked": 223,
-    "fixed_release_recorded": 3591,
-    "maintainer_triaged": 1131,
-    "report_only": 1154
+    "commit_linked": 225,
+    "fixed_release_recorded": 3644,
+    "maintainer_triaged": 1139,
+    "report_only": 1132
   },
   "labels_truncated_count": 0,
-  "last_checked_at": "2026-11-30T20:35:09+00:00",
-  "projection_checked_at": "2026-11-30T20:35:09+00:00",
+  "last_checked_at": "2026-12-19T09:49:42+00:00",
+  "projection_checked_at": "2026-12-19T09:49:42+00:00",
   "raw_issue_body_republished": false,
-  "record_count": 6099,
+  "record_count": 6140,
   "release_note_linked_count": 2635,
   "repositories": {
-    "SparkDevNetwork/Rock": 5949,
-    "SparkDevNetwork/Rock.Mobile-Issues": 150
+    "SparkDevNetwork/Rock": 5982,
+    "SparkDevNetwork/Rock.Mobile-Issues": 158
   },
   "reviewed_enrichment_count": 28,
   "reviewed_enrichment_metrics": {
@@ -61,10 +61,10 @@
   "routing": {
     "average_concepts_per_issue": 1.26,
     "basis_counts": {
-      "body_keyword": 450,
+      "body_keyword": 452,
       "github_topic_label": 1620,
-      "repository_default": 1364,
-      "title_keyword": 4243
+      "repository_default": 1367,
+      "title_keyword": 4296
     }
   },
   "schema": "rock-kb-rock-issue-summary-v1",
@@ -73,43 +73,43 @@
     "rock_mobile_issues": "rock-kb-issue-source-set-v1"
   },
   "source_content_hashes": {
-    "rock_core_issues": "de49d1b4984e973c9ad11e5a366b81f5fbd15aa460af187d941a9b34f2857e4b",
-    "rock_mobile_issues": "f33df4d97e68fee1f5c1c3fa71c1a7f9ebb520af772db65bb218ed8e751468ad"
+    "rock_core_issues": "153d72c142ab0c73117c0f8f9cf2ffc1df61edd3892aa918e9b863591313e995",
+    "rock_mobile_issues": "54d12c01dc7fc4c902c5763411a6fc1d8deb3ef3ea6b8035582b10d726c4afaa"
   },
-  "source_updated_through": "2026-11-27T18:50:06Z",
+  "source_updated_through": "2026-12-18T20:54:47Z",
   "states": {
-    "closed": 6053,
-    "open": 46
+    "closed": 6121,
+    "open": 19
   },
   "timeline_coverage": {
-    "complete": 908,
-    "not_fetched": 5191,
-    "percent_complete": 14.89
+    "complete": 950,
+    "not_fetched": 5190,
+    "percent_complete": 15.47
   },
   "top_concepts": {
-    "api-integrations": 113,
-    "check-in": 381,
-    "cms-websites": 157,
-    "communications": 563,
-    "connections": 193,
-    "data-views-reports": 382,
+    "api-integrations": 114,
+    "check-in": 384,
+    "cms-websites": 159,
+    "communications": 569,
+    "connections": 194,
+    "data-views-reports": 384,
     "developer-resources": 155,
     "documents-signatures": 94,
-    "event-registration": 561,
+    "event-registration": 565,
     "giving-finance": 417,
     "groups": 339,
-    "lava": 401,
-    "mobile": 162,
-    "obsidian-development": 280,
-    "people-families": 736,
+    "lava": 405,
+    "mobile": 170,
+    "obsidian-development": 286,
+    "people-families": 743,
     "platform-configuration": 192,
-    "scheduling-locations": 247,
-    "security-permissions": 291,
-    "system-admin-ops": 1360,
-    "workflows": 416
+    "scheduling-locations": 250,
+    "security-permissions": 293,
+    "system-admin-ops": 1363,
+    "workflows": 421
   },
   "validation_states": {
-    "confirmed": 3513,
-    "reported": 2586
+    "confirmed": 3561,
+    "reported": 2579
   }
 }
