@@ -1543,6 +1543,61 @@ test("ranking rows reuse public metadata within a release but never reuse snippe
   }
 });
 
+test("the default-kind bound changes neither results nor explicit issue and idea searches", async () => {
+  const mf = await buildWorker();
+  try {
+    const db = await mf.getD1Database("KB_DB");
+    const add = async (id, kind) => {
+      await db.prepare(`INSERT INTO search_rows
+        (id,kind,title,body,path,claim_tier,claim_tier_rank,payload_json)
+        VALUES (?, ?, 'Boundprobe reference', 'Boundprobe evidence for a search.', 'claims/reference', 'source_backed', 1, '{}')`)
+        .bind(id, kind).run();
+      await db.prepare(`INSERT INTO search_rows_fts(id,title,body,concept)
+        VALUES (?, 'Boundprobe reference', 'Boundprobe evidence for a search.', '')`).bind(id).run();
+    };
+    const search = async (params) => {
+      const response = await mf.dispatchFetch(`https://kb.example.test/search?${params}`);
+      assert.equal(response.status, 200);
+      return (await response.json()).results;
+    };
+    await add("claim:bound-first", "claim");
+    await add("claim:bound-second", "claim");
+    const { bound } = await db.prepare("SELECT max(rowid) AS bound FROM search_rows_fts").first();
+    await add("rock_idea:bound", "rock_idea");
+    const unbounded = await search("q=boundprobe&debug=true");
+    assert.deepEqual(unbounded.map((row) => row.id), ["claim:bound-first", "claim:bound-second"]);
+
+    const setBound = (value) => db.prepare("INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('search_rows_fts_default_max_rowid', ?)")
+      .bind(String(value)).run();
+    await setBound(bound);
+    assert.deepEqual(await search("q=boundprobe&debug=true"), unbounded);
+    assert.ok((await search("q=boundprobe&kind=rock_idea")).some((row) => row.id === "rock_idea:bound"));
+
+    // Prove the query honors the bound, and that explicit searches still ignore it.
+    await setBound(bound - 1);
+    assert.deepEqual((await search("q=boundprobe")).map((row) => row.id), ["claim:bound-first"]);
+    assert.ok((await search("q=boundprobe&kind=rock_idea")).some((row) => row.id === "rock_idea:bound"));
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("a failed search names its step without exposing the query", async () => {
+  const mf = await buildWorker();
+  try {
+    const db = await mf.getD1Database("KB_DB");
+    await db.prepare("DROP TABLE search_rows_fts").run();
+    const response = await mf.dispatchFetch("https://kb.example.test/search?q=privateprobe");
+    const payload = await response.json();
+    assert.equal(response.status, 500);
+    assert.equal(payload.error, "internal_error");
+    assert.equal(payload.step, "candidates");
+    assert.doesNotMatch(JSON.stringify(payload), /privateprobe/);
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("winner-only FTS snippets preserve the matching passage for compact and full search", async () => {
   const mf = await buildWorker();
   try {

@@ -12,6 +12,7 @@ assert spec and spec.loader
 network_operations_smoke_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(network_operations_smoke_module)
 decode_response_payload = network_operations_smoke_module.decode_response_payload
+hosted_eval_check = network_operations_smoke_module.hosted_eval_check
 network_operations_smoke = network_operations_smoke_module.network_operations_smoke
 
 
@@ -131,6 +132,27 @@ def test_network_operations_smoke_passes_against_expected_service():
         "unauthorized_submit": "pass",
         "hosted_eval": "pass",
     }
+
+
+def test_hosted_eval_check_reports_bounded_failure_reasons():
+    overloaded = {
+        "status": "fail", "failure_category": "availability", "error_type": "http_status_error", "http_status": 500,
+        "service_error": "d1_overloaded", "service_step": "candidates", "question": "private question", "error": "private",
+    }
+    timed_out = {"status": "fail", "failure_category": "availability", "error_type": "transport_timeout"}
+    misranked = {"status": "fail", "failure_category": "retrieval_quality"}
+    result = hosted_eval_check("https://example.test", 5, evaluator=lambda _url, _limit: {
+        "status": "fail", "pass_count": 1, "fail_count": 4,
+        "results": [{"status": "pass"}, overloaded, overloaded, timed_out, misranked],
+    })
+
+    assert result["status"] == "fail"
+    assert result["evidence"]["failure_reasons"] == {
+        "500 d1_overloaded at candidates": 2,
+        "no_response transport_timeout at unknown": 1,
+        "retrieval_quality": 1,
+    }
+    assert "private" not in json.dumps(result)
 
 
 def test_network_operations_smoke_fails_missing_mcp_tool():

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+
 from rock_kb import service_eval
 import httpx
+import pytest
 
 
 class FakeResponse:
@@ -390,6 +393,39 @@ def test_evaluate_row_does_not_retry_non_timeout_failures(monkeypatch):
     assert result["availability_status"] == "unavailable"
     assert result["error_type"] == "transport_error"
     assert result["retry_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            {
+                "error": "internal_error",
+                "message": "Error: D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.",
+                "step": "candidates",
+            },
+            ("d1_overloaded", "candidates"),
+        ),
+        ({"error": "internal_error", "message": "Error: D1_ERROR: private detail"}, ("d1_error", "")),
+        ({"error_code": "search_projection_changed", "message": "private detail"}, ("search_projection_changed", "")),
+        ({"error": "private detail with spaces", "step": "Private step"}, ("", "")),
+        ("<html>private</html>", ("unreadable_response", "")),
+        ([1], ("unreadable_response", "")),
+    ],
+)
+def test_evaluate_row_classifies_service_failures_without_message_text(monkeypatch, body, expected):
+    def get(url, **kwargs):
+        request = httpx.Request("GET", url)
+        if isinstance(body, str):
+            return httpx.Response(500, text=body, request=request)
+        return httpx.Response(500, json=body, request=request)
+
+    monkeypatch.setattr(service_eval.httpx, "get", get)
+    result = service_eval.evaluate_row("https://example.test", {"id": "eval:failure", "question": "test"}, limit=5, timeout=1)
+
+    assert (result["service_error"], result["service_step"]) == expected
+    assert result["http_status"] == 500
+    assert "private" not in json.dumps(result).lower()
 
 
 def test_evaluate_row_stops_after_second_transport_timeout(monkeypatch):

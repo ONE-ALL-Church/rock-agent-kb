@@ -77,6 +77,7 @@ def first_hosted_smoke(base_url: str, *, limit: int, target_rank: int, concurren
             key: row[key]
             for key in (
                 "id", "status", "availability_status", "failure_category", "error_type", "http_status", "cf_ray",
+                "service_error", "service_step",
                 "latency_ms", "request_attempt_count", "hit_count", "relevant_rank", "max_allowed_rank",
                 "expected_concept_rank", "expected_result_id_rank", "expected_result_kind_rank",
                 "forbidden_result_id_rank", "forbidden_max_rank", "duplicate_count", "authority_passed", "expect_no_results",

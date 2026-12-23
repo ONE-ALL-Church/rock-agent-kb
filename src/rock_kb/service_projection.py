@@ -46,7 +46,10 @@ SERVICE_RETRIEVAL_CHANGE_REPORT_PATH = SERVICE_DIST_DIR / "retrieval-change-repo
 SERVICE_CANONICAL_SHADOW_RELATIVE_DIR = Path("canonical-shadow/v1")
 ORG_REGISTRY_PATH = SERVICE_DIST_DIR / "org-registry.json"
 D1_SEARCH_BODY_CHAR_LIMIT = 75_000
-SEARCH_FTS5_SCHEMA = "fts5(id UNINDEXED, title, body, concept, tokenize='porter', prefix='7')"
+# Search terms are prefix queries. Indexing their common lengths avoids merging every matching word.
+SEARCH_FTS5_SCHEMA = "fts5(id UNINDEXED, title, body, concept, tokenize='porter', prefix='3 4 5 6 7')"
+# Most searches exclude these kinds. They are indexed last so one rowid bound can skip scoring them.
+EXPLICIT_INTENT_KINDS = frozenset({"rock_issue", "rock_idea"})
 CONCEPT_LIVE_VERIFICATION_BOUNDARY = (
     "Inspect the exact live records before changing production behavior; "
     "generated guidance does not prove current configuration."
@@ -1409,6 +1412,19 @@ def search_ranking_seed_sql(source_table: str) -> str:
     return template.replace("__SOURCE_TABLE__", source_table).replace("__RANKING_TABLE__", ranking_table)
 
 
+def default_kinds_first(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the projection order, with explicit-intent kinds after every other row."""
+    return sorted(rows, key=lambda row: row.get("kind") in EXPLICIT_INTENT_KINDS)
+
+
+def search_index_bound_sql(fts_table: str) -> str:
+    """Record the last default-kind rowid. Emit this before any explicit-intent row is indexed."""
+    return (
+        f"INSERT OR REPLACE INTO kb_meta (key, value) SELECT '{fts_table}_default_max_rowid', "
+        f"COALESCE((SELECT rowid FROM {fts_table} ORDER BY rowid DESC LIMIT 1), 0);"
+    )
+
+
 def build_d1_seed_sql(
     version: str,
     generated_at: str,
@@ -1560,7 +1576,11 @@ def d1_content_sql(search_rows: list[dict[str, Any]], org_rows: list[dict[str, A
         "CREATE INDEX related_content_edges_source_idx ON related_content_edges (source_id, relationship_type, target_id);",
         "CREATE INDEX related_content_edges_target_idx ON related_content_edges (target_id, relationship_type, source_id);",
     ]
-    for row in search_rows:
+    bound_recorded = False
+    for row in default_kinds_first(search_rows):
+        if not bound_recorded and row.get("kind") in EXPLICIT_INTENT_KINDS:
+            lines.append(search_index_bound_sql("search_rows_fts"))
+            bound_recorded = True
         tier = str(row.get("claim_tier") or "")
         body = d1_search_body(row.get("body") or "")
         concepts = normalize_concept_ids(row.get("concepts") or [row.get("concept") or ""])
@@ -1731,7 +1751,13 @@ def d1_content_sql(search_rows: list[dict[str, Any]], org_rows: list[dict[str, A
                             )
                             + ");"
                         )
-    for row in canonical_search_rows or []:
+    if not bound_recorded:
+        lines.append(search_index_bound_sql("search_rows_fts"))
+    bound_recorded = False
+    for row in default_kinds_first(canonical_search_rows or []):
+        if not bound_recorded and row.get("kind") in EXPLICIT_INTENT_KINDS:
+            lines.append(search_index_bound_sql("canonical_search_rows_fts"))
+            bound_recorded = True
         tier = str(row.get("claim_tier") or "")
         body = d1_search_body(row.get("body") or "")
         concepts = normalize_concept_ids(
@@ -1811,6 +1837,8 @@ def d1_content_sql(search_rows: list[dict[str, Any]], org_rows: list[dict[str, A
                 )
                 + ");"
             )
+    if not bound_recorded:
+        lines.append(search_index_bound_sql("canonical_search_rows_fts"))
     for relationship in relationship_rows:
         lines.append(
             "INSERT INTO related_content_edges VALUES ("

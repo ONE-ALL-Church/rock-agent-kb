@@ -84,6 +84,10 @@ def test_first_smoke_cli_measures_each_first_attempt_and_redacts_output(monkeypa
                     raise httpx.ReadTimeout("private timeout")
                 if i in {1, 4}:
                     ray = "0123456789abcdef-LAX" if i == 1 else "private header"
+                    if i == 4:
+                        return httpx.Response(500, headers={"cf-ray": ray}, request=request, json={
+                            "error": "internal_error", "message": "D1 DB is overloaded. private", "step": "candidates",
+                        })
                     return httpx.Response(503, headers={"cf-ray": ray}, text="private response", request=request)
                 if i == 2:
                     hits = [{"id": "wrong-one"}, {"id": "wrong-two"}, *hits]
@@ -115,7 +119,10 @@ def test_first_smoke_cli_measures_each_first_attempt_and_redacts_output(monkeypa
         assert timed_out["error_type"] == "transport_timeout"
         assert unavailable["http_status"] == 503
         assert unavailable["cf_ray"] == "0123456789abcdef-LAX"
+        assert unavailable["service_error"] == "unreadable_response"
         assert report["results"][4]["cf_ray"] is None
+        assert report["results"][4]["service_error"] == "d1_overloaded"
+        assert report["results"][4]["service_step"] == "candidates"
         assert misranked["relevant_rank"] == 3 and misranked["max_allowed_rank"] == 2
         assert malformed["error_type"] == "invalid_response"
         assert report["metrics"]["unavailable_question_count"] == 4

@@ -6,6 +6,16 @@ tags and follow semantic versioning for public client and service contracts.
 
 ## [Unreleased]
 
+### Changed
+
+- Hosted search does less database work for each request. Issue and Idea rows are
+  indexed last and are no longer scored when a search cannot return them, common
+  word stems have prefix indexes, and result previews use one index scan. Results,
+  ranks, and previews are unchanged.
+- A failed search now names the step that failed in its error response and service
+  log. The hosted evaluation and network smoke report count failures by HTTP
+  status, error code, and step. None of these include question text.
+
 ## [0.24.1] - 2026-08-22
 
 ### Changed

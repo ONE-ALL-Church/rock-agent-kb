@@ -466,15 +466,15 @@ export default {
         const kind = url.searchParams.get("kind") || "";
         const debug = url.searchParams.get("debug") === "true";
         const rockVersion = url.searchParams.get("rock_version") || "";
-        const retrievalProjection = await retrievalProjectionForRequest(
+        const retrievalProjection = await searchStep("projection", retrievalProjectionForRequest(
           env,
           url.searchParams.get("projection"),
-        );
-        await requireRetrievalProjectionAccess(
+        ));
+        await searchStep("projection", requireRetrievalProjectionAccess(
           request,
           env,
           retrievalProjection,
-        );
+        ));
         const intent = inferSearchIntent(query);
         const rows = await search(
           env,
@@ -797,8 +797,9 @@ export default {
       if (error instanceof PublicRequestError) {
         return json(publicErrorResult(error), error.status);
       }
-      console.log(JSON.stringify({ level: "error", message: String(error) }));
-      return json({ error: "internal_error", message: String(error) }, 500);
+      const failure = { message: String(error), ...failedSearchStep(error) };
+      console.log(JSON.stringify({ level: "error", ...failure }));
+      return json({ error: "internal_error", ...failure }, 500);
     }
   }
 };
@@ -878,6 +879,21 @@ async function requireRetrievalProjectionAccess(
   }
 }
 
+// Name the step on a failed search so logs and evaluations can tell queries apart without query text.
+async function searchStep<T>(step: string, work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof Error && !("searchStep" in error)) Object.assign(error, { searchStep: step });
+    throw error;
+  }
+}
+
+function failedSearchStep(error: unknown): { step?: string } {
+  const step = error instanceof Error ? (error as Error & { searchStep?: string }).searchStep : undefined;
+  return step ? { step } : {};
+}
+
 async function search(
   env: ServiceEnv,
   query: string,
@@ -903,6 +919,9 @@ async function search(
   const includeRockIdeas = kind === "rock_idea" || hasRockIdeaQueryIntent(terms, query) ? 1 : 0;
   const candidateLimit = Math.max(limit * 25, 200);
   const tables = RETRIEVAL_TABLES[retrievalProjection];
+  // Issue and idea rows are indexed last. When neither is eligible, the rowid bound skips scoring them.
+  // BM25 statistics still cover the whole index. A database without the recorded bound scores every row.
+  const scoreEveryKind = includeRockIssues || includeRockIdeas ? 1 : 0;
   // Keep FTS first so it can deliver BM25 order before the eligible-candidate limit.
   const findCandidates = (source: CandidateTable) => env.KB_DB.prepare(
     `SELECT r.id, f.rank AS rank, f.rowid AS fts_rowid,
@@ -910,6 +929,10 @@ async function search(
      FROM ${tables.fts} f
      CROSS JOIN ${source} r ON r.id = f.id
      WHERE ${tables.fts} MATCH ?
+       AND f.rowid <= CASE WHEN ? = 1 THEN 9223372036854775807 ELSE COALESCE(
+         (SELECT CAST(value AS INTEGER) FROM kb_meta WHERE key = '${tables.fts}_default_max_rowid'),
+         9223372036854775807
+       ) END
        AND (
          r.claim_tier_rank >= ?
          OR (? = 1 AND r.kind = 'rock_issue')
@@ -922,6 +945,7 @@ async function search(
      LIMIT ?`
   ).bind(
     fts,
+    scoreEveryKind,
     minRank,
     includeRockIssues,
     includeRockIdeas,
@@ -934,47 +958,52 @@ async function search(
   let source: CandidateTable = tables.rankingRows;
   let result: D1Result<RankedId>;
   try {
-    result = await findCandidates(source);
+    result = await searchStep("candidates", findCandidates(source));
   } catch (error) {
     // A rollback or a code-first rollout may still have the previous D1 schema.
     if (!String(error).includes(`no such table: ${tables.rankingRows}`)) throw error;
     source = tables.rows;
-    result = await findCandidates(source);
+    result = await searchStep("candidates", findCandidates(source));
   }
   const rowsById = new Map<string, SearchRow & { rank?: number }>();
-  for (const row of await materializeRankingRows(env, source, result.results || [], source === tables.rankingRows)) {
+  for (
+    const row of await searchStep(
+      "ranking_rows",
+      materializeRankingRows(env, source, result.results || [], source === tables.rankingRows),
+    )
+  ) {
     rowsById.set(row.id, row);
   }
   if (!kind) {
     for (
-      const row of await exactModelMapRows(
+      const row of await searchStep("exact_rows", exactModelMapRows(
         env,
         query,
         minRank,
         source,
-      )
+      ))
     ) {
       rowsById.set(row.id, row);
     }
     for (
-      const row of await exactConceptRows(
+      const row of await searchStep("exact_rows", exactConceptRows(
         env,
         query,
         minRank,
         source,
-      )
+      ))
     ) {
       rowsById.set(row.id, row);
     }
   }
   if (kind === "rock_issue" || includeRockIssues === 1) {
     const requestedIssueId = extractRockIssueIdFromQuery(query);
-    const exactRows = await exactRockIssueRows(
+    const exactRows = await searchStep("exact_rows", exactRockIssueRows(
       env,
       query,
       0,
       source,
-    );
+    ));
     for (const row of exactRows) {
       rowsById.set(row.id, row);
     }
@@ -989,12 +1018,12 @@ async function search(
   }
   if (kind === "rock_idea" || includeRockIdeas === 1) {
     for (
-      const row of await exactRockIdeaRows(
+      const row of await searchStep("exact_rows", exactRockIdeaRows(
         env,
         query,
         0,
         source,
-      )
+      ))
     ) {
       rowsById.set(row.id, row);
     }
@@ -1017,7 +1046,10 @@ async function search(
     return true;
   });
   const winners = collapsed.slice(0, limit);
-  await hydrateSearchWinners(env, tables, fts, winners.map(({ row }) => row), full && source === tables.rankingRows);
+  await searchStep(
+    "winners",
+    hydrateSearchWinners(env, tables, fts, winners.map(({ row }) => row), full && source === tables.rankingRows),
+  );
   const selected = winners.map((item) => {
     const options = { debug, intent, rockVersion };
     return full ? publicResultRow(item.row, item.signals, options) : publicSearchRow(item.row, item.signals, options);
@@ -1100,9 +1132,10 @@ async function hydrateSearchWinners(
   const matched = winners.filter((row) => row.fts_rowid !== undefined);
   const statements: D1PreparedStatement[] = [];
   if (matched.length) {
+    // Unary plus keeps this to one MATCH scan. A rowid lookup would reopen the whole match for every winner.
     statements.push(env.KB_DB.prepare(
       `SELECT id, snippet(${tables.fts}, 2, '', '', '...', 28) AS snippet FROM ${tables.fts}
-       WHERE rowid IN (${matched.map(() => "?").join(",")}) AND ${tables.fts} MATCH ?`
+       WHERE +rowid IN (${matched.map(() => "?").join(",")}) AND ${tables.fts} MATCH ?`
     ).bind(...matched.map((row) => row.fts_rowid!), fts));
   }
   if (includePayload) {
