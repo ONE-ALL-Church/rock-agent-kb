@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from urllib import request
 
 
@@ -25,6 +26,10 @@ def main() -> int:
             "user-agent": "rock-agent-kb-okf-monitor/1",
         },
     )
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        # Unredirected, so a redirect can never carry the token to another host.
+        req.add_unredirected_header("authorization", f"Bearer {token}")
     with request.urlopen(req, timeout=30) as response:
         rows = json.loads(response.read().decode("utf-8"))
     current = str(rows[0].get("sha") or "") if rows else ""

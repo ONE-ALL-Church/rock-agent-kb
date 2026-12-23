@@ -48,7 +48,7 @@ from ..document_claims import (
 )
 from ..community import discover_community_urls, fetch_community_pages, normalize_community_fetch, probe_endpoints
 from ..extract import build_raw_manifest, fetch_url, main_markdown, now_iso, optional_command, sha256_text
-from ..github_sources import discover_github_repositories, normalize_github_search_records
+from ..github_sources import discover_github_repositories, github_api_headers, normalize_github_search_records
 from ..guide_intel import (
     audit_guide_quality,
     build_entity_rows,
@@ -461,6 +461,70 @@ REFRESH_STEPS = [
 ]
 
 
+def _refresh_source(step: RefreshStep, *, skip_discovery: bool, baseline_urls: dict[str, set[str]]) -> None:
+    src = get_source(step.source_id)
+    if step.discover and not skip_discovery:
+        known_urls = {
+            str(row.get("source_url") or "")
+            for row in read_jsonl(source_output_path(src.id, "normalized"))
+            if row.get("source_url")
+        }
+        known_urls.update(baseline_urls.get(src.id, set()))
+        urls = discover_community_urls(
+            src,
+            max_pages=step.max_pages,
+            id_sweep=step.id_sweep,
+            sweep_window=step.sweep_window,
+            known_urls=known_urls,
+        )
+        write_jsonl(
+            source_output_path(src.id, "raw"),
+            [
+                {
+                    "id": src.id,
+                    "source_id": src.id,
+                    "source_kind": src.kind,
+                    "source_url": src.root_url,
+                    "source_title": src.name,
+                    "retrieved_at": now_iso(),
+                    "status_code": 200,
+                    "content_type": "text/html",
+                    "content_hash": "",
+                    "license_status": src.license_status,
+                    "allowed_extraction_mode": src.allowed_extraction_mode,
+                    "extraction_tool": "refresh_discovery",
+                    "extraction_tier": src.extraction_tier,
+                    "topics": src.topics,
+                    "discovered_urls": urls,
+                    "markdown": "",
+                    "excerpt": "",
+                }
+            ],
+        )
+        console.print(f"{src.id}: discovered {len(urls)} URLs.")
+    _normalize_source(src)
+
+
+def _failure_reason(error: Exception) -> str:
+    detail = next(iter(str(error).splitlines()), "").strip()
+    return f"{type(error).__name__}: {detail}"[:300]
+
+
+def _write_refresh_status(path: Optional[Path], checked: list[str], failed: list[str], errors: dict[str, str]) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": "rock-kb-source-refresh-status-v1",
+        "checked": checked,
+        "checked_at": now_iso(),
+        "failed": failed,
+        "skipped": [],
+        "errors": errors,
+    }
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def refresh(
     source: Optional[list[str]] = typer.Option(None, "--source", "-s", help="Limit refresh to one or more source IDs."),
     baseline_snapshot: Optional[Path] = typer.Option(
@@ -474,9 +538,18 @@ def refresh(
     skip_discovery: bool = typer.Option(False, "--skip-discovery"),
     skip_probe: bool = typer.Option(False, "--skip-probe"),
     skip_indexes: bool = typer.Option(False, "--skip-indexes"),
+    status_output: Optional[Path] = typer.Option(
+        None,
+        "--status-output",
+        file_okay=True,
+        dir_okay=False,
+        help="Write which sources were checked and which failed, for source scan and freshness.",
+    ),
 ) -> None:
     """Run the repeatable import pipeline for the registered public sources."""
     ensure_generated_dirs()
+    # Anything that stops the run before the per-source result leaves the whole refresh marked failed.
+    _write_refresh_status(status_output, [], ["refresh_pipeline"], {})
     selected = set(source or [])
     steps = [step for step in REFRESH_STEPS if not selected or step.source_id in selected]
     if selected:
@@ -492,48 +565,18 @@ def refresh(
 
     baseline_urls = source_urls_from_snapshot(baseline_snapshot)
 
+    checked: list[str] = []
+    failures: dict[str, str] = {}
     for step in steps:
-        src = get_source(step.source_id)
-        if step.discover and not skip_discovery:
-            known_urls = {
-                str(row.get("source_url") or "")
-                for row in read_jsonl(source_output_path(src.id, "normalized"))
-                if row.get("source_url")
-            }
-            known_urls.update(baseline_urls.get(src.id, set()))
-            urls = discover_community_urls(
-                src,
-                max_pages=step.max_pages,
-                id_sweep=step.id_sweep,
-                sweep_window=step.sweep_window,
-                known_urls=known_urls,
-            )
-            write_jsonl(
-                source_output_path(src.id, "raw"),
-                [
-                    {
-                        "id": src.id,
-                        "source_id": src.id,
-                        "source_kind": src.kind,
-                        "source_url": src.root_url,
-                        "source_title": src.name,
-                        "retrieved_at": now_iso(),
-                        "status_code": 200,
-                        "content_type": "text/html",
-                        "content_hash": "",
-                        "license_status": src.license_status,
-                        "allowed_extraction_mode": src.allowed_extraction_mode,
-                        "extraction_tool": "refresh_discovery",
-                        "extraction_tier": src.extraction_tier,
-                        "topics": src.topics,
-                        "discovered_urls": urls,
-                        "markdown": "",
-                        "excerpt": "",
-                    }
-                ],
-            )
-            console.print(f"{src.id}: discovered {len(urls)} URLs.")
-        _normalize_source(src)
+        # One unavailable or malformed source must not stop the others. Each source is
+        # written only after it is complete, so a failed one keeps its last good records.
+        try:
+            _refresh_source(step, skip_discovery=skip_discovery, baseline_urls=baseline_urls)
+        except Exception as error:
+            failures[step.source_id] = _failure_reason(error)
+            console.print(f"FAILED {step.source_id}: {failures[step.source_id]}", style="red", markup=False, highlight=False)
+        else:
+            checked.append(step.source_id)
 
     errors = audit_license_records()
     if errors:
@@ -541,6 +584,10 @@ def refresh(
             console.print(f"[red]ERROR[/red] {error}")
         raise typer.Exit(code=1)
     console.print("[green]License and citation audit passed.[/green]")
+    _write_refresh_status(status_output, checked, sorted(failures), failures)
+    if failures:
+        console.print(f"[red]{len(failures)} of {len(steps)} sources failed: {', '.join(sorted(failures))}[/red]")
+        raise typer.Exit(code=1)
 
     if not skip_indexes:
         counts = build_agent_pack()
@@ -2293,7 +2340,7 @@ def _fetch_github_repo_record(src):
         return normalize_raw_record(src, {"source_url": src.root_url, "source_title": src.name})
     api_url = f"https://api.github.com/repos/{repo}"
     with httpx.Client(timeout=30) as client:
-        response = client.get(api_url, headers={"Accept": "application/vnd.github+json"})
+        response = client.get(api_url, headers=github_api_headers())
     response.raise_for_status()
     return normalize_github_repo_metadata(src, response.json())
 

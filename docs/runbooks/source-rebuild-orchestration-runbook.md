@@ -213,7 +213,11 @@ uv run --extra dev pytest
 
 The scan is intentionally read-only with respect to trusted public artifacts. It records source state and impact mapping; it does not rewrite guides, claims, answer prose, or public export files.
 
-`--source-status` is optional for local runs. The scheduled workflow writes `data/review/source-scan/source-refresh-status.json` after the source refresh step so refresh failures can be reflected in the source-scan report before the job fails.
+`--source-status` is optional for local runs. The scheduled workflows pass `--status-output data/review/source-scan/source-refresh-status.json` to `kb sources refresh`, so refresh failures are reflected in the source-scan report before the job fails.
+
+A refresh attempts every selected source. When one fails, it keeps its last complete normalized records, the status file lists it under `failed` with a short reason under `errors`, and the command still exits non-zero after the remaining sources finish. `refresh_pipeline` under `failed` means the run stopped before it had a result for each source.
+
+Set `GITHUB_TOKEN` to sign requests to `api.github.com` in to GitHub. Without it, GitHub applies its much lower anonymous rate limit.
 
 ## Deterministic Vs Reviewer Work
 

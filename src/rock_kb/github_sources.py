@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import httpx
@@ -19,9 +20,18 @@ SEARCH_QUERIES = [
 ]
 
 
+def github_api_headers() -> dict[str, str]:
+    """Headers for api.github.com only, signed in when the environment has a token."""
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def discover_github_repositories(max_repos: int = 75) -> list[dict[str, Any]]:
     repos: dict[str, dict[str, Any]] = {}
-    with httpx.Client(timeout=30, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}) as client:
+    with httpx.Client(timeout=30, headers=github_api_headers()) as client:
         for query in SEARCH_QUERIES:
             response = client.get(
                 f"{GITHUB_API}/search/repositories",

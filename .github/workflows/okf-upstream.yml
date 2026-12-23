@@ -14,6 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Check pinned OKF specification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/check_okf_upstream.py
 
   openknowledge-compatibility:

@@ -31,6 +31,7 @@ MAX_RECORDS = 50000
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_FETCH_SECONDS = 600
+MAX_REPORTED_PROBLEMS = 5
 VERSION_PATTERN = r"[0-9]+(?:\.[0-9]+){1,3}"
 Version = Annotated[str, Field(pattern=rf"^{VERSION_PATTERN}$", max_length=32)]
 Count = Annotated[int, Field(ge=0, le=MAX_NOTES)]
@@ -213,12 +214,36 @@ class _PublicFetcher:
         except (httpx.HTTPError, UnicodeError):
             raise ReleaseNotesError("Public release fetch failed") from None
 
-    def model(self, url: str, model: type[_Model]) -> tuple[Any, str]:
+    def model(self, url: str, model: type[_Model], *, version: str = "") -> tuple[Any, str]:
         text = self.get(url)
+        name = f"Malformed {model.__name__.lstrip('_')} response"
+        if version:
+            name += f" for version {version}"
         try:
-            return model.model_validate(json.loads(text)), sha256_text(text)
-        except (ValueError, ValidationError):
-            raise ReleaseNotesError(f"Malformed {model.__name__.lstrip('_')} response") from None
+            payload = json.loads(text)
+        except ValueError:
+            raise ReleaseNotesError(f"{name}: not valid JSON") from None
+        try:
+            return model.model_validate(payload), sha256_text(text)
+        except ValidationError as error:
+            raise ReleaseNotesError(f"{name}: {_validation_problems(payload, error)}") from None
+
+
+def _validation_problems(payload: Any, error: ValidationError) -> str:
+    """Name the version, field, and rule that failed, never the response value."""
+    problems = []
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        location = item["loc"]
+        where = ".".join(str(part) for part in location) or "response"
+        if len(location) > 1 and location[0] == "versions":
+            row = payload["versions"][location[1]]
+            version = row.get("version") if isinstance(row, dict) else None
+            if isinstance(version, str) and len(version) <= 32 and re.fullmatch(VERSION_PATTERN, version):
+                where = f"version {version} " + (".".join(str(part) for part in location[2:]) or "entry")
+        problems.append(f"{where} ({item['type']})")
+    shown = ", ".join(problems[:MAX_REPORTED_PROBLEMS])
+    hidden = len(problems) - MAX_REPORTED_PROBLEMS
+    return f"{shown}, and {hidden} more" if hidden > 0 else shown
 
 
 def _validate_versions(payload: _CoreOverview | _MobileReleases) -> None:
@@ -396,16 +421,16 @@ def fetch_release_note_records(
                 summary = version
                 expected = {key: getattr(version, key) for key in CHANGE_TYPES}
                 if version.total < 1 or version.total != sum(expected.values()):
-                    raise ReleaseNotesError("Invalid core release overview note counts")
+                    raise ReleaseNotesError(f"Invalid core release overview note counts in version {version.version}")
                 detail_url = base + "/version?" + urlencode({"version": version.version})
-                release, detail_hash = fetcher.model(detail_url, _CoreRelease)
+                release, detail_hash = fetcher.model(detail_url, _CoreRelease, version=version.version)
                 if not release.isFound or any(
                     getattr(release, key) != getattr(version, key) for key in ("version", "releaseDate", "status")
                 ):
-                    raise ReleaseNotesError("Core release detail does not match the overview")
+                    raise ReleaseNotesError(f"Core release detail does not match the overview for version {version.version}")
                 counts = Counter(note.type for note in release.notes)
                 if len(release.notes) != version.total or any(counts[key] != count for key, count in expected.items()):
-                    raise ReleaseNotesError("Incomplete core release detail note counts")
+                    raise ReleaseNotesError(f"Incomplete core release detail note counts for version {version.version}")
             else:
                 release = version
             records.extend(_release_records(source, release, {

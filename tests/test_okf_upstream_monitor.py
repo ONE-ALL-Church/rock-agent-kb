@@ -53,3 +53,24 @@ def test_okf_upstream_monitor_still_requires_review_for_new_drift(monkeypatch, c
 
     assert check_okf_upstream.main() == 1
     assert json.loads(capsys.readouterr().out)["status"] == "review_required"
+
+
+def test_okf_upstream_monitor_never_forwards_its_token_on_redirect(monkeypatch):
+    check_okf_upstream = load_monitor_script()
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(request)
+        return FakeResponse(check_okf_upstream.DEFAULT_EXPECTED_COMMIT)
+
+    monkeypatch.setattr(check_okf_upstream.request, "urlopen", urlopen)
+    monkeypatch.setattr("sys.argv", ["check_okf_upstream.py"])
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    assert check_okf_upstream.main() == 0
+    monkeypatch.delenv("GITHUB_TOKEN")
+    assert check_okf_upstream.main() == 0
+
+    signed, anonymous = seen
+    assert signed.unredirected_hdrs == {"Authorization": "Bearer test-token"}
+    assert "Authorization" not in signed.headers
+    assert not anonymous.has_header("Authorization")
