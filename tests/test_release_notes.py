@@ -175,6 +175,40 @@ def test_overview_completeness_and_strict_schema(mutation):
         fetch_core(index=payload)
 
 
+@pytest.mark.parametrize("field,value,problem", [
+    ("releaseDate", None, "version 19.1 releaseDate (string_type)"),
+    ("releaseDate", "", "version 19.1 releaseDate (value_error)"),
+    ("status", None, "version 19.1 status (string_type)"),
+    ("total", None, "version 19.1 total (int_type)"),
+    ("version", "private text", "versions.1.version (string_pattern_mismatch)"),
+])
+def test_malformed_overview_names_the_version_and_field(field, value, problem):
+    payload = overview([core_release(), core_release("19.1", notes=[note(2)])])
+    payload["versions"][1][field] = value
+    with pytest.raises(releases.ReleaseNotesError) as error:
+        fetch_core(index=payload)
+    assert str(error.value) == f"Malformed CoreOverview response: {problem}"
+
+
+def test_malformed_overview_error_is_bounded():
+    payload = overview([core_release()])
+    payload["versions"][0] = {"version": "20.0"}
+    with pytest.raises(releases.ReleaseNotesError, match=r"version 20\.0 releaseDate \(missing\).*, and \d+ more$"):
+        fetch_core(index=payload)
+
+
+def test_malformed_release_detail_names_its_version():
+    detail = core_release()
+    index = overview([detail])
+    detail["notes"][0]["html"] = None
+
+    def override(request):
+        return httpx.Response(200, json=detail) if request.url.path.endswith("/version") else None
+
+    with pytest.raises(releases.ReleaseNotesError, match=r"for version 20\.0: notes\.0\.html \(string_type\)$"):
+        fetch_core(index=index, override=override)
+
+
 @pytest.mark.parametrize("mutation", [
     lambda row: row.update(isFound=False), lambda row: row.update(version="99.0"),
     lambda row: row.update(status="Production"), lambda row: row.update(releaseDate="2026-09-03"),

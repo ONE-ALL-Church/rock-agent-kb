@@ -53,33 +53,15 @@ jobs:
       - name: Refresh normalized sources without rebuilding public artifacts
         id: refresh_sources
         continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          set +e
-          uv run kb sources refresh --baseline-snapshot data/review/source-scan-pre/source-snapshot.json --skip-indexes
-          status=$?
           mkdir -p data/review/source-scan
-          export REFRESH_EXIT="$status"
-          uv run python - <<'PY'
-          import json
-          import os
-          from datetime import datetime, timezone
-          from pathlib import Path
-          from rock_kb.cli._legacy import REFRESH_STEPS
-
-          exit_code = int(os.environ["REFRESH_EXIT"])
-          payload = {
-              "schema": "rock-kb-source-refresh-status-v1",
-              "checked": [step.source_id for step in REFRESH_STEPS] if exit_code == 0 else [],
-              "checked_at": datetime.now(timezone.utc).isoformat(),
-              "failed": [] if exit_code == 0 else ["refresh_pipeline"],
-              "skipped": [],
-              "exit_code": exit_code,
-          }
-          path = Path("data/review/source-scan/source-refresh-status.json")
-          path.parent.mkdir(parents=True, exist_ok=True)
-          path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-          PY
-          exit "$status"
+          echo '{"checked": [], "failed": ["refresh_pipeline"]}' > data/review/source-scan/source-refresh-status.json
+          uv run kb sources refresh \
+            --baseline-snapshot data/review/source-scan-pre/source-snapshot.json \
+            --status-output data/review/source-scan/source-refresh-status.json \
+            --skip-indexes
       - name: Scan source changes
         if: always()
         run: uv run kb sources scan --baseline-snapshot data/review/source-scan-pre/source-snapshot.json --source-status data/review/source-scan/source-refresh-status.json --output-dir data/review/source-scan

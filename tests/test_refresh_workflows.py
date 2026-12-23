@@ -31,3 +31,15 @@ def test_automated_refreshes_use_draft_ready_review_gate() -> None:
         assert "Dispatch required pull request checks" not in text
         assert "gh workflow run public-surface.yml" not in text
         assert "gh workflow run validate-contributions.yml" not in text
+
+
+def test_source_refreshes_sign_in_and_report_each_source() -> None:
+    for name in ("refresh.yml", "refresh-daily.yml"):
+        step = workflow_text(name).split("id: refresh_sources", 1)[1].split("- name:", 1)[0]
+
+        assert "GITHUB_TOKEN: ${{ github.token }}" in step
+        assert "--status-output data/review/source-scan/source-refresh-status.json" in step
+        # The fallback marks everything failed if the command never starts.
+        assert step.index('"failed": ["refresh_pipeline"]') < step.index("kb sources refresh")
+        assert "set +e" not in step
+    assert "GITHUB_TOKEN: ${{ github.token }}" in workflow_text("okf-upstream.yml")
