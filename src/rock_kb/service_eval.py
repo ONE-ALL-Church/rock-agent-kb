@@ -149,6 +149,7 @@ def evaluate_row(
         has_relevance_expectation = bool(expected_concept or row.get("expected_result_ids") or row.get("expected_result_kinds"))
         error_response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
         ray_id = error_response.headers.get("cf-ray", "") if error_response is not None else ""
+        service_error, service_step = service_failure(error_response)
         return {
             "id": row.get("id"),
             "question": question,
@@ -173,6 +174,8 @@ def evaluate_row(
             "error_type": evaluation_error_type(exc),
             "http_status": error_response.status_code if error_response is not None else None,
             "cf_ray": ray_id if re.fullmatch(r"[0-9a-fA-F]{16}(?:-[A-Z]{3})?", ray_id) else None,
+            "service_error": service_error,
+            "service_step": service_step,
             "status": "fail",
             "error": str(exc),
         }
@@ -275,6 +278,26 @@ def evaluate_row(
         "transport_timeout_count": transport_timeout_count,
         "status": "pass" if passed else "fail",
     }
+
+
+def service_failure(response: httpx.Response | None) -> tuple[str, str]:
+    """Classify a failed response into a bounded code and step. Never keep its message text."""
+    if response is None:
+        return "", ""
+    try:
+        payload = response.json()
+    except ValueError:
+        return "unreadable_response", ""
+    if not isinstance(payload, dict):
+        return "unreadable_response", ""
+    message = str(payload.get("message") or "")
+    code = str(payload.get("error_code") or payload.get("error") or "")
+    if "D1 DB is overloaded" in message:
+        code = "d1_overloaded"
+    elif "D1_ERROR" in message:
+        code = "d1_error"
+    step = str(payload.get("step") or "")
+    return tuple(value if re.fullmatch(r"[a-z0-9_]{1,64}", value) else "" for value in (code, step))
 
 
 def hosted_projection_identity(

@@ -899,6 +899,53 @@ def test_search_prefix_indexes_preserve_candidate_order_and_rank(monkeypatch, tm
             conn.execute("DROP TABLE ref")
 
 
+@pytest.mark.parametrize("explicit_kinds", [True, False])
+def test_search_index_bound_skips_only_explicit_intent_rows(monkeypatch, tmp_path, explicit_kinds):
+    monkeypatch.setattr(service_projection, "REPO_ROOT", tmp_path)
+    kinds = ("claim", "rock_issue", "recipe", "rock_idea", "claim") if explicit_kinds else ("claim", "recipe")
+    rows = [
+        {
+            "id": f"row-{i}",
+            "kind": kinds[i % len(kinds)],
+            "title": "Check group",
+            "body": "Record inspection " * (i % 5 + 1),
+            "path": f"rows/{i}",
+            "claim_tier": "source_backed",
+            "payload": {"issue_id": f"row-{i}", "github_node_id": f"node-{i}", "repository": "r", "number": i},
+        }
+        for i in range(60)
+    ]
+    default_ids = [row["id"] for row in rows if row["kind"] not in service_projection.EXPLICIT_INTENT_KINDS]
+    seed = build_d1_seed_sql("v1", "2026-12-22", rows, [], canonical_search_rows=rows)
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript(seed)
+        for prefix in ("", "canonical_"):
+            fts = f"{prefix}search_rows_fts"
+            bound = int(
+                conn.execute("SELECT value FROM kb_meta WHERE key = ?", (f"{fts}_default_max_rowid",)).fetchone()[0]
+            )
+            # The projection order survives, so equal scores still resolve the same way.
+            assert [row[0] for row in conn.execute(f"SELECT id FROM {fts} WHERE rowid <= ? ORDER BY rowid", (bound,))] == (
+                default_ids
+            )
+            assert conn.execute(f"SELECT COUNT(*) FROM {fts}").fetchone() == (len(rows),)
+            query = (
+                f"SELECT r.id, f.rank FROM {fts} f CROSS JOIN {prefix}search_ranking_rows r ON r.id = f.id "
+                f"WHERE {fts} MATCH 'record* OR check*' {{bound}} AND r.kind NOT IN ('rock_issue', 'rock_idea') "
+                "ORDER BY f.rank LIMIT 20"
+            )
+            expected = conn.execute(query.format(bound="")).fetchall()
+            assert len(expected) == 20
+            assert conn.execute(query.format(bound=f"AND f.rowid <= {bound}")).fetchall() == expected
+
+
+def test_search_index_bound_is_zero_without_default_rows(monkeypatch, tmp_path):
+    monkeypatch.setattr(service_projection, "REPO_ROOT", tmp_path)
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript(build_d1_seed_sql("v1", "2026-12-22", [], []))
+        assert conn.execute("SELECT value FROM kb_meta WHERE key LIKE '%_default_max_rowid'").fetchall() == [("0",), ("0",)]
+
+
 def test_canonical_shadow_history_preserves_unchanged_refresh_cycles(
     monkeypatch,
     tmp_path,

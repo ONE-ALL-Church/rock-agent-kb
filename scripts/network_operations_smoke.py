@@ -122,9 +122,28 @@ def hosted_eval_check(base_url: str, limit: int, evaluator: Callable[[str, int],
             "hosted_eval",
             "fail",
             "hosted eval failed",
-            {"pass_count": result.get("pass_count"), "fail_count": result.get("fail_count")},
+            {
+                "pass_count": result.get("pass_count"),
+                "fail_count": result.get("fail_count"),
+                "failure_reasons": failure_reasons(result.get("results") or []),
+            },
         )
     return check("hosted_eval", "pass", "ok", {"pass_count": result.get("pass_count"), "fail_count": result.get("fail_count")})
+
+
+def failure_reasons(results: list[dict[str, Any]]) -> dict[str, int]:
+    """Count why cases failed, using only bounded codes and never the question or response text."""
+    counts: dict[str, int] = {}
+    for row in results:
+        if row.get("status") != "fail":
+            continue
+        if row.get("failure_category") == "retrieval_quality":
+            reason = "retrieval_quality"
+        else:
+            code = row.get("service_error") or row.get("error_type") or "unavailable"
+            reason = f"{row.get('http_status') or 'no_response'} {code} at {row.get('service_step') or 'unknown'}"
+        counts[reason] = counts.get(reason, 0) + 1
+    return counts
 
 
 def evaluate_hosted_search(base_url: str, limit: int) -> dict[str, Any]:
