@@ -175,7 +175,7 @@ const SYNONYMS: ReadonlyArray<readonly [string, string]> = [
   ["rest", "api"], ["endpoint", "api"], ["integration", "api"], ["template", "lava"], ["liquid", "lava"], ["variable", "mergefield"], ["bulletin", "content"],
   ["sermon", "media"], ["message", "communication"], ["newsletter", "email"], ["course", "lms"], ["class", "lms"], ["training", "lms"], ["lms", "learning"],
   ["assimilation", "connection"], ["followup", "connection"], ["pipeline", "connection"], ["journey", "step"], ["milestone", "step"], ["baptism", "step"],
-  ["pledge", "giving"], ["refund", "transaction"], ["recurring", "scheduled"], ["statement", "contribution"], ["waiver", "signature"], ["esign", "signature"],
+  ["owe", "balancedue"], ["owed", "balancedue"], ["outstanding", "balancedue"], ["unpaid", "balancedue"], ["pledge", "giving"], ["refund", "transaction"], ["recurring", "scheduled"], ["statement", "contribution"], ["waiver", "signature"], ["esign", "signature"],
   ["form", "workflow"], ["approval", "workflow"], ["automation", "workflow"], ["trigger", "workflow"], ["map", "geofence"], ["wallboard", "dashboard"],
   ["agent", "ai"], ["chatbot", "ai"], ["mcp", "ai"], ["print", "printer"], ["qr", "barcode"], ["pickup", "checkout"], ["blank", "empty"], ["gray", "empty"],
   ["grey", "empty"], ["planned", "idea"], ["request", "idea"], ["roadmap", "idea"], ["cache", "caching"], ["host", "hosting"], ["azure", "hosting"],

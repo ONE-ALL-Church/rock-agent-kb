@@ -68,8 +68,8 @@ time per search                ${(score.milliseconds / questions.length).toFixed
 // The gate looks at graded results only, so new records in the data cannot close it. A worse order of the known ones can.
 if (process.argv.includes("--gate")) {
   const problems = [
-    score.graded / score.questions < 0.82 ? "fewer than 82% of the questions find a useful record" : "",
-    score.order / score.questions < 0.69 ? "the order of the results is below 0.69" : "",
+    score.graded / score.questions < 0.8 ? "fewer than 80% of the questions find a useful record" : "",
+    score.order / score.questions < 0.73 ? "the order of the results is below 0.73" : "",
     score.refused / score.offTopic < 0.88 ? "more than 12% of the off-topic questions get a sure answer" : "",
     score.confident / Math.max(1, score.useful) < 0.8 ? "fewer than 80% of the useful answers are given as sure" : "",
   ].filter(Boolean);

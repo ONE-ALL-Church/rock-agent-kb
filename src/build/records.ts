@@ -463,7 +463,7 @@ function versionOverview(rows: readonly ReleaseRow[]): KbRecord {
     facts: { version: live?.version ?? "", product: "core", date: live?.date ?? "", type: "release" },
     text: `The newest release for a live system is Rock ${live?.version ?? "unknown"} (${live?.date ?? ""}).\n\n${newest.map((row) => `- Rock ${row.version}, ${row.date}: ${status(row)}.${isLive(row) ? "" : " Not for a live system."}`).join("\n")}\n\nThe status is Rock's own. Lines that are supported get their fixes on the same day. Look at Rock's release timeline before you choose, and use kb_upgrade to see what changes between two versions.`,
     body: "Which version of Rock should we run? What is the latest, newest, or current version? Is it stable and safe for our production server, or a test build such as alpha, beta, or pre-alpha? Which versions are still supported, and which reached end of life?",
-    keys: "latest newest current stable supported production live version versions line status end of life alpha beta pre-alpha timeline",
+    keys: `latest newest current stable supported production live version versions line status end of life alpha beta pre-alpha timeline safe install ready released ${newest.map((row) => `v${row.version.split(".")[0]} ${row.version}`).join(" ")}`,
   };
 }
 

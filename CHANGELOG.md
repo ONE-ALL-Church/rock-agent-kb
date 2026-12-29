@@ -10,7 +10,7 @@ The first version searched a database for every question. It failed when more th
 
 ### Better
 
-- **Search** finds a useful record for 63% of questions that it was never tuned on, up from 35%. [How it was measured](eval/README.md).
+- **Search** finds a useful record for 77% of questions that it was never tuned on, up from 32%. [How it was measured](eval/README.md).
 - **It stays up.** No question needs a database. One copy on a laptop answered 3,168 requests in a row without an error, at about 210 a second.
 - **Short answers.** A search costs about 800 tokens. The six tools cost about 1,400 tokens to load, down from 6,000 for 35 tools. The skill shrank from 13,000 tokens to 600.
 - **Lava merge fields** for more than 400 places in five releases, read from Rock's source code. Before, there were 42 places, written by hand, up to Rock 19.2.
@@ -19,7 +19,8 @@ The first version searched a database for every question. It failed when more th
 ### New
 
 - `kb_lava_check` finds mistakes in a Lava template.
-- `kb_upgrade` reports what changes between two Rock versions.
+- `kb_upgrade` reports what changes between two Rock versions, also which blocks a new line replaces and which ones lose their Lava.
+- 38 answers to everyday questions about Lava and common problems, each checked against Rock's source code.
 - An endpoint for clients that expect tools named `search` and `fetch`.
 - A web page for every record, and a website with a search.
 - The public sources are read, checked, and published every day. A bad release goes back by itself.
