@@ -42,7 +42,7 @@ const changes = JSON.stringify(changeList(data));
 // The version changes with the records and with the code that serves them.
 const hash = createHash("sha256");
 for (const part of [index, cardText, vectors, lava, changes, ...records.map((record) => record.text)]) hash.update(part);
-for (const file of ["src/worker", "src/core", "site", "skill", "wrangler.jsonc", "package-lock.json"].flatMap(filesIn)) hash.update(file).update(readFileSync(file));
+for (const file of ["src/worker", "src/core", "site", "skills", "wrangler.jsonc", "package-lock.json"].flatMap(filesIn)) hash.update(file).update(readFileSync(file));
 const newest = (rows: readonly { version: string; product?: string }[]) => rows.filter((row) => row.product !== "mobile").map((row) => row.version).sort(compareVersionText).at(-1) ?? "";
 const days = join(DATA, "collected.json");
 const collected = existsSync(days) ? (JSON.parse(readFileSync(days, "utf8")) as Record<string, string>) : {};
@@ -82,9 +82,9 @@ function filesIn(path: string): string[] {
 
 /** The skill, and the manifest that copies installed with the first command-line client use to update themselves. */
 function writeSkill(): void {
-  const text = readFileSync("skill/SKILL.md", "utf8");
+  const text = readFileSync("skills/rock-kb-agent/SKILL.md", "utf8");
   const version = /rock-kb-skill-version: "([\d.]+)"/.exec(text)?.[1];
-  if (!version) throw new Error("skill/SKILL.md has no version");
+  if (!version) throw new Error("skills/rock-kb-agent/SKILL.md has no version");
   // The old client accepts only this path.
   const path = "skills/rock-kb-agent/SKILL.md";
   const manifest = {

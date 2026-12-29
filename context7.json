@@ -1,0 +1,26 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "url": "https://context7.com/one-all-church/rock-agent-kb",
+  "public_key": "pk_qvPqMhYzZWTceozVeEkj5",
+  "projectTitle": "Rock RMS General Knowledge Base",
+  "description": "Public knowledge about Rock RMS for AI agents: guides, everyday answers, lessons from churches, and recipes. The live service also has known bugs, release changes, Lava merge fields, and the data model.",
+  "branch": "main",
+  "folders": [
+    "knowledge",
+    "skills",
+    "docs"
+  ],
+  "excludeFolders": [
+    "knowledge/issue-notes"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md"
+  ],
+  "rules": [
+    "For exact answers use the live service at https://rock-agent-kb.oneandall.church/mcp. Known bugs, release changes, Lava merge fields, and the data model are there, not in these files.",
+    "Ask for the Rock version first. An answer for Rock 17 can be wrong for Rock 19.",
+    "Rock's own documentation comes first for how a feature works.",
+    "Lessons and recipes come from churches. Test them on your own system before you rely on them.",
+    "Never put the name, people, settings, or data of a real church in a question."
+  ]
+}

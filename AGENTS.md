@@ -23,6 +23,8 @@ This is a public project. Everything in it is public, also the history and the p
 | `src/worker/` | The service: MCP, web API, pages |
 | `src/check/` | Asks a running service real questions |
 | `eval/` | The questions and grades that measure the search |
+| `meaning/` | The table of word meanings that the search uses, and how it is made |
+| `site/`, `skills/` | The website, and the skill that people give to their agent |
 
 [docs/architecture.md](docs/architecture.md) explains how it fits together.
 
