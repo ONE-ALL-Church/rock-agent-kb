@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "rock-agent-kb",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  // The custom domain rock-agent-kb.oneandall.church is set in Cloudflare, not here.
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "dist/assets",
+    "binding": "ASSETS",
+    // The Worker answers first, so that old addresses, limits, and headers always apply.
+    "run_worker_first": true,
+    "html_handling": "none"
+  },
+  // Only for reports from readers. No answer needs the database.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rock-agent-kb",
+      "database_id": "72e145ba-3f65-4334-8d6f-72918ea92966"
+    }
+  ],
+  // Counts per tool. No question text is stored.
+  "analytics_engine_datasets": [
+    {
+      "binding": "USAGE",
+      "dataset": "rock_kb_usage"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "LIMIT",
+      "namespace_id": "1002",
+      "simple": { "limit": 300, "period": 60 }
+    },
+    {
+      "name": "FEEDBACK_LIMIT",
+      "namespace_id": "1001",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      // Errors are logged. Requests are not, because an address can hold a question.
+      "invocation_logs": false
+    }
+  }
+}

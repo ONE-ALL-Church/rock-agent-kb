@@ -48,9 +48,21 @@ export type LavaPlace = {
 
 export type SourceFile = { path: string; text: string };
 
-type KnownTypes = { models: ReadonlySet<string>; members: ReadonlyMap<string, string[]> };
+type KnownTypes = {
+  models: ReadonlySet<string>;
+  /** Members of the small classes that exist to be read from Lava. */
+  members: ReadonlyMap<string, string[]>;
+  /** Model name, then property name, then its C# type. */
+  properties: ReadonlyMap<string, ReadonlyMap<string, string>>;
+};
 
 const MERGE_NAME = /merge|lavaObjects|lavaFields/i;
+/** Types that the code hides behind a general helper. Checked by hand in Rock's source. */
+const BY_HAND: Record<string, Record<string, string>> = {
+  "content-channel-view": { Items: "ContentChannelItem[]", Item: "ContentChannelItem" },
+  "content-channel-item-view": { Item: "ContentChannelItem" },
+};
+
 const COMMON_CALL = /\b(?:Get|Load)CommonMergeFields\s*\(/;
 const ADD_CALL = /\b(\w+)\s*\.\s*(?:Add|AddOrReplace|TryAdd|AddOrIgnore)\s*\(/g;
 
@@ -77,7 +89,12 @@ export function findPlaces(files: readonly SourceFile[]): LavaPlace[] {
     if (!kind) continue;
     if (kind === "shared") places.push(...sharedPlaces(file, known));
     else if (kind === "check-in label") places.push(...labelPlaces(file, known));
-    else if (/ResolveMergeFields|RenderTemplate|MergeFields/.test(file.text)) places.push(...readFile(file, kind, known));
+    else if (/RenderTemplate|merge(?:Fields|Objects|Values)/i.test(file.text)) places.push(...readFile(file, kind, known));
+  }
+  for (const place of places) {
+    for (const [key, type] of Object.entries(BY_HAND[place.id] ?? {})) {
+      for (const field of place.templates.flatMap((template) => template.fields)) if (field.key === key) Object.assign(field, { type: type.replace("[]", ""), list: type.endsWith("[]") });
+    }
   }
   return uniqueIds(places).sort((a, b) => (a.id < b.id ? -1 : 1));
 }
@@ -103,6 +120,7 @@ export function kindOf(path: string): PlaceKind | null {
 function knownTypes(files: readonly SourceFile[]): KnownTypes {
   const models = new Set<string>(["Campus"]);
   const members = new Map<string, string[]>();
+  const properties = new Map<string, Map<string, string>>();
   for (const { path, text } of files) {
     if (!/class\s/.test(text)) continue;
     const inModel = /^Rock\/Model\//.test(path);
@@ -110,11 +128,16 @@ function knownTypes(files: readonly SourceFile[]): KnownTypes {
     const mask = maskCode(text);
     for (const item of classesIn(mask)) {
       if (inModel && new RegExp(`:\\s*(?:Model|Entity|AnalyticsSourceDateBase|SequencedModel)\\s*<\\s*${item.name}\\s*>`).test(mask.slice(item.at, item.start))) models.add(item.name);
+      if (inModel) {
+        const own = properties.get(item.name) ?? new Map<string, string>();
+        for (const match of mask.slice(item.start + 1, item.end).matchAll(/\bpublic\s+(?:virtual\s+|override\s+)?([\w.]+(?:<[\w., ]+>)?\??)\s+(\w+)\s*(?:\{\s*(?:\[[^\]]*\]\s*)?get|=>)/g)) own.set(match[2] ?? "", match[1] ?? "");
+        properties.set(item.name, own);
+      }
       const forLava = /LavaDataObject|RockDynamic|ILavaDataDictionary/.test(item.bases) || attributesAbove(text, mask, item.at).some((attribute) => attribute.type === "LavaType") || /^Rock\/CheckIn\/v2\/Labels\//.test(path);
       if (forLava && !inModel) members.set(item.name, propertiesOf(text, mask, item).map((property) => property.name));
     }
   }
-  return { models, members };
+  return { models, members, properties };
 }
 
 function propertiesOf(source: string, mask: string, item: CodeClass): { name: string; type: string; about: string; at: number }[] {
@@ -206,6 +229,8 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
       if (!isMerge(name)) continue;
       const open = method.start + match.index + match[0].length - 1;
       const [key, ...value] = splitArguments(text, mask, open + 1, closing(mask, open));
+      // editor.MergeFields.Add( "Name" ) fills the list of a field picker. A merge field always has a value.
+      if (value.length === 0) continue;
       const field = key ? fieldFor(key, value.join(", "), method.start + match.index, method, name) : null;
       if (field) get(name, open).fields.push(field);
       else if (key && literal(key) === null && !copies.some((copy) => copy.into === name && Math.abs(copy.at - method.start - match.index) < 400)) get(name, open).more = true;
@@ -300,6 +325,38 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
       if (!last) return new RegExp(`\\b(?:public|private|protected|internal)\\s+(?:static\\s+|readonly\\s+|virtual\\s+)*([\\w.]+(?:<[^;(){}=]*>)?(?:\\[\\])?\\??)\\s+${name}\\s*(?:[;={]|=>)`).exec(mask)?.[1] ?? null;
       return last[1] === "var" ? fromExpression(last[3] ?? "") : (last[1] ?? null);
     };
+    /** items.OrderBy( ... ).Take( 5 ).ToList() has the type of items; group.Name has the type of that property. */
+    const followed = (expression: string, depth: number): Pick<LavaField, "type" | "list" | "members"> | null => {
+      let chain = expression.replace(/\s+/g, " ").trim();
+      const simple = depth > 0 ? simpleType(chain) : null;
+      if (simple) return { type: simple, list: false };
+      const picked = /\.Select\(\s*(\w+)\s*=>\s*\1\.(\w+)\s*\)/.exec(chain);
+      const generic = /\.Get\w*<\s*([\w.]+)\s*>\(/.exec(chain)?.[1];
+      while (/\([^()]*\)/.test(chain)) chain = chain.replace(/\([^()]*\)/g, "\u00a7");
+      const calls = [...chain.matchAll(/\.\s*(\w+)\s*\u00a7/g)].map((match) => match[1] ?? "");
+      const one = /^(?:First|Last|Single)(?:OrDefault)?$/.test(calls.at(-1) ?? "");
+      if (picked) {
+        const found = named(picked[2] ?? "");
+        return found?.type && known.models.has(found.type) ? { ...found, list: !one } : null;
+      }
+      if (generic) return named(generic);
+      const root = /^(?:this\.)?([A-Za-z_]\w*)/.exec(chain)?.[1] ?? "";
+      const rest = chain.slice(chain.indexOf(root) + root.length);
+      const base = root ? named(declared(root) ?? "") : null;
+      const properties = [...rest.matchAll(/\??\.\s*(\w+)(?!\s*\u00a7|\w)/g)].map((match) => match[1] ?? "");
+      if (base?.type && calls.length === 0 && properties.length > 0) {
+        // group.ParentGroup.Name: walk the properties of the models.
+        let current: ReturnType<typeof named> = base;
+        for (const property of properties) current = named(known.properties.get(current?.type ?? "")?.get(property) ?? "");
+        return current;
+      }
+      if (calls.some((call) => !/^(?:OrderBy|OrderByDescending|ThenBy|ThenByDescending|Where|Take|Skip|ToList|ToArray|AsQueryable|AsNoTracking|Distinct|Include|First|FirstOrDefault|Last|LastOrDefault|Single|SingleOrDefault)$/.test(call)) || properties.length > 0) return null;
+      if (base?.type) return { ...base, list: !one && base.list };
+      if (depth > 2 || !root || (calls.length === 0 && depth > 0)) return null;
+      const source = [...text.slice(method.start, at).matchAll(new RegExp(`\\b${root}\\s*=(?!=)\\s*([^;]*)`, "g"))].at(-1)?.[1];
+      const found = source && source.trim() !== expression.trim() ? followed(source, depth + 1) : null;
+      return found ? { ...found, list: !one && found.list } : null;
+    };
     const fromExpression = (expression: string): string | null => {
       const text = expression.replace(/\s+/g, " ").trim();
       const created = /^new\s+([\w.]+(?:<[^(){}]*>)?(?:\[\])?)/.exec(text)?.[1];
@@ -326,10 +383,8 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
       const cast = /\bas\s+(?:Rock\.Model\.)?(\w+)$/.exec(text)?.[1] ?? /^\(\s*(?:Rock\.Model\.)?([A-Z]\w+)\s*\)/.exec(text)?.[1];
       return cast ?? null;
     };
-    if (/^\$?@?"|\+\s*\$?"|\.(?:ToString|AsDelimited|FormatAsCurrency|ToShortDateString|ToShortTimeString|Trim|EncodeHtml|ConvertCrLfToHtmlBr)\([^()]*\)$|string\.Empty|\.AsHtml|\.Url\b|Url$|GetAttributeValue\(\s*[^)]*\)$/.test(plain)) return { type: "text", list: false };
-    if (/^(?:true|false|!.*)$|\.AsBoolean\(\)$|\.HasValue$|\.Any\(|[^=]==[^=]|!=|\.Contains\(/.test(plain) && !/\?|=>/.test(plain)) return { type: "true/false", list: false };
-    if (/^\d+$|\.Count(?:\(\))?$|\.AsInteger\(\)$|\.Sum\(/.test(plain)) return { type: "number", list: false };
-    if (/^RockDateTime\.|DateTime$/.test(plain)) return { type: "date", list: false };
+    const simple = simpleType(plain);
+    if (simple) return { type: simple, list: false };
     const identifier = /^(?:this\.)?([A-Za-z_]\w*)$/.exec(plain)?.[1];
     // new { Count = 1, Name }, on its own or for every item of a list
     const created = identifier ? ([...text.slice(method.start, at).matchAll(new RegExp(`\\bvar\\s+${identifier}\\s*=(?!=)\\s*([^;]*)`, "g"))].at(-1)?.[1] ?? "") : value;
@@ -340,7 +395,7 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
       const members = splitArguments(code, maskCode(code), open + 1, closing(maskCode(code), open)).flatMap((part) => /^(\w+)\s*=(?!=)/.exec(part)?.[1] ?? /(?:^|\.)(\w+)$/.exec(part.trim())?.[1] ?? []);
       if (members.length > 0) return { type: "object", list: unnamed[0].includes("=>"), members: members.slice(0, 60) };
     }
-    const direct = named((identifier ? declared(identifier) : null) ?? fromExpression(plain) ?? "");
+    const direct = named((identifier ? declared(identifier) : null) ?? fromExpression(plain) ?? "") ?? followed(created, 0);
     if (direct) return direct;
     // The variable often says what it is: benevolenceRequest.
     const own = identifier ? capital(identifier) : "";
@@ -399,6 +454,8 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
     const body = mask.slice(method.start, method.end);
     const consumers: { name: string; variable: string; at: number }[] = [];
     for (const match of body.matchAll(/\.\s*(?:ResolveMergeFields|RenderLava)\s*\(\s*(\w+)/g)) consumers.push({ name: templateName(text, mask, method, method.start + match.index, settings), variable: match[1] ?? "", at: method.start + match.index });
+    // LavaService.NewRenderContext( mergeFields, commands ), then RenderTemplate( template, context )
+    for (const match of body.matchAll(/\bNewRenderContext\s*\(\s*(\w+)/g)) consumers.push({ name: [...settings.values()].find((name) => /template/i.test(name)) ?? "Template", variable: match[1] ?? "", at: method.start + match.index });
     for (const match of body.matchAll(/\bRenderTemplate\s*\(/g)) {
       const open = method.start + match.index + match[0].length - 1;
       const [template = "", variable = ""] = splitArguments(text, mask, open + 1, closing(mask, open));
@@ -538,6 +595,20 @@ function labelPlaces(file: SourceFile, known: KnownTypes): LavaPlace[] {
       }],
     };
   });
+}
+
+/** Text, a number, a date, or true/false, when the end of the expression says so. */
+function simpleType(expression: string): string | null {
+  const code = expression.replace(/\s+/g, " ").trim().replace(/\s*\?\?\s*(?:string\.Empty|"[^"]*")$/, "");
+  if (/^\$?@?"[^"]*"$|\+\s*\$?"|"\s*\+|^string\.(?:Format|Join|Empty)\b|^RootPath\b/.test(code)) return "text";
+  if (/^(?:this\.|\w+\.)*(?:LinkedPageRoute|LinkedPageUrl|GetAttributeValue|ResolveRockUrl|GetHeader|GetPostBack\w+|GetRockProductVersionNumber|GetLinkedPageUrl)\(.*\)$/.test(code)) return "text";
+  if (/\.(?:ToString|AsDelimited|FormatAsCurrency|ToShortDateString|ToShortTimeString|ToElapsedString|Trim|TrimStart|TrimEnd|ToLower|ToUpper|EncodeHtml|ConvertCrLfToHtmlBr|ConvertToString|BuildUrl|ReadToEnd|Replace|Substring)\([^()]*\)$/.test(code)) return "text";
+  if (/^[\w.?]+\.(?:Name|FriendlyName|Title|Description|Email|IdKey|Url|AbsoluteUri|PublicName|NickName|LastName|FirstName|FullName)$/.test(code)) return "text";
+  if (/^(?:true|false)$|^!|\.(?:AsBoolean|IsNotNullOrWhiteSpace|IsNullOrWhiteSpace|IsAuthorized|Any|Contains|All)\([^=]*\)$|\.HasValue$|^[^=?]*[^=!<>](?:==|!=)[^=?]*$/.test(code) && !/=>[^)]*$/.test(code)) return "true/false";
+  if (/^-?\d+$|\.(?:Count|Sum|AsInteger|AsIntegerOrNull|AsDecimal|AsDecimalOrNull|AsDouble)\([^()]*(?:=>[^()]*)?\)$|^[\w.?]+\.(?:Count|Length|Id)$/.test(code)) return "number";
+  if (/^RockDateTime\.|\.(?:AsDateTime)\(\)$|^[\w.?]+\.\w*(?:DateTime|Date)$/.test(code)) return "date";
+  if (/\.AsGuid(?:OrNull)?\(\)$|^[\w.?]+\.Guid$/.test(code)) return "guid";
+  return null;
 }
 
 function distinct(fields: readonly LavaField[]): LavaField[] {

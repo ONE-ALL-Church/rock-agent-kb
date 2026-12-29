@@ -1,7 +1,7 @@
 /** Builds dist/: the search index, the record texts, and the web page. Usage: node src/build/main.ts */
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { Card } from "../core/search.ts";
 import { buildIndex, encodeIndex } from "../core/index.ts";
@@ -10,14 +10,15 @@ import { KINDS, type KbRecord } from "../core/record.ts";
 import { compareVersionText } from "../core/versions.ts";
 import { checkRecords } from "./check.ts";
 import { changeList, lavaFacts } from "./extras.ts";
-import { buildRecords, readCollected } from "./records.ts";
+import { buildRecords, readCollected, SITE } from "./records.ts";
 
 /** Records per text file. A search reads one file per result shown. */
 export const SHARD = 48;
 
 const OUT = "dist";
+const DATA = process.env.ROCK_KB_DATA ?? "data";
 const started = Date.now();
-const data = readCollected(process.env.ROCK_KB_DATA ?? "data");
+const data = readCollected(DATA);
 const records = buildRecords("knowledge", data).sort((a, b) => (a.id < b.id ? -1 : 1));
 const problems = checkRecords(records);
 if (problems.length > 0) {
@@ -36,7 +37,8 @@ const changes = JSON.stringify(changeList(data));
 const hash = createHash("sha256");
 for (const part of [index, cardText, lava, changes, ...records.map((record) => record.text)]) hash.update(part);
 const newest = (rows: readonly { version: string; product?: string }[]) => rows.filter((row) => row.product !== "mobile").map((row) => row.version).sort(compareVersionText).at(-1) ?? "";
-const collected = existsSync(join(process.env.ROCK_KB_DATA ?? "data", "collected.json")) ? (JSON.parse(readFileSync(join(process.env.ROCK_KB_DATA ?? "data", "collected.json"), "utf8")) as Record<string, string>) : {};
+const days = join(DATA, "collected.json");
+const collected = existsSync(days) ? (JSON.parse(readFileSync(days, "utf8")) as Record<string, string>) : {};
 const releases = [...new Set(data.lava.flatMap((row) => row.versions))].sort(compareVersionText);
 const newestRelease = newest(data.releases.filter((row) => !/alpha|beta/i.test(row.status ?? "")));
 const meta = {
@@ -60,10 +62,37 @@ writeFileSync(join(OUT, "assets", "_data", "lava.json"), lava);
 writeFileSync(join(OUT, "assets", "_data", "changes.json"), changes);
 mkdirSync(join(OUT, "assets", "download"), { recursive: true });
 writeFileSync(join(OUT, "assets", "download", "rock-kb.jsonl.gz"), gzipSync(records.map(({ id, kind, title, url, areas, trust, facts, text }) => JSON.stringify({ id, kind, title, url, areas, trust, facts, text })).join("\n"), { level: 9 }));
-cpSync("skill/SKILL.md", join(OUT, "assets", "skill", "SKILL.md"));
+writeSkill();
 
 const size = (path: string) => `${(statSync(join(OUT, path)).size / 1024 / 1024).toFixed(1)} MB`;
 console.log(`Built ${meta.version}: ${records.length} records in ${((Date.now() - started) / 1000).toFixed(1)} s. Index ${size("index.bin")}, cards ${size("cards.txt")}, vectors ${size("vectors.bin")}, download ${size("assets/download/rock-kb.jsonl.gz")}.`);
+
+/** The skill, and the manifest that copies installed with the first command-line client use to update themselves. */
+function writeSkill(): void {
+  const text = readFileSync("skill/SKILL.md", "utf8");
+  const version = /rock-kb-skill-version: "([\d.]+)"/.exec(text)?.[1];
+  if (!version) throw new Error("skill/SKILL.md has no version");
+  // The old client accepts only this path.
+  const path = "skills/rock-kb-agent/SKILL.md";
+  const manifest = {
+    schema: "rock-kb-skill-manifest-v1",
+    name: "rock-kb-agent",
+    skill_version: version,
+    published_at: meta.built,
+    source_url: `${SITE}/artifacts/${path}`,
+    source_path: path,
+    sha256: createHash("sha256").update(text).digest("hex"),
+    minimum_client_version: "0.23.0",
+    restart_required: true,
+    update_check_interval_hours: 168,
+    default_update_policy: "notify",
+    supported_agents: ["codex", "claude", "cursor", "opencode"],
+  };
+  for (const [file, content] of [["skill/SKILL.md", text], [`artifacts/${path}`, text], ["skill/manifest.json", JSON.stringify(manifest, null, 2)]] as const) {
+    mkdirSync(dirname(join(OUT, "assets", file)), { recursive: true });
+    writeFileSync(join(OUT, "assets", file), content);
+  }
+}
 
 function toCard(record: KbRecord): Card {
   const { id, kind, title, url, areas, trust, facts, was } = record;

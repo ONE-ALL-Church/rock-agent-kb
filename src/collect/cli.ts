@@ -1,5 +1,5 @@
 /** Reads one or more public sources into data/. Usage: node src/collect/cli.ts issues ideas */
-import { mkdir, writeFile, rename } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRows } from "../build/load.ts";
@@ -10,6 +10,7 @@ import { readRockSource } from "./lava/source.ts";
 import { collectReleases } from "./releases.ts";
 
 const DATA = process.env.ROCK_KB_DATA ?? "data";
+const DAYS = join(DATA, "collected.json");
 
 type Rows = readonly { id: string }[];
 
@@ -26,6 +27,11 @@ const SOURCES: Record<string, () => Promise<Rows | Record<string, Rows>>> = {
   },
 };
 
+async function replace(file: string, text: string): Promise<void> {
+  await writeFile(`${file}.new`, text);
+  await rename(`${file}.new`, file);
+}
+
 const wanted = process.argv.slice(2);
 for (const name of wanted.length > 0 ? wanted : Object.keys(SOURCES)) {
   const collect = SOURCES[name];
@@ -34,9 +40,10 @@ for (const name of wanted.length > 0 ? wanted : Object.keys(SOURCES)) {
   const found = await collect();
   await mkdir(DATA, { recursive: true });
   for (const [set, rows] of Object.entries("length" in found ? { [name]: found as Rows } : found)) {
-    const file = join(DATA, `${set}.jsonl`);
-    await writeFile(`${file}.new`, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
-    await rename(`${file}.new`, file);
-    console.log(`${set}: ${rows.length} records in ${((Date.now() - started) / 1000).toFixed(0)} s`);
+    await replace(join(DATA, `${set}.jsonl`), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    console.log(`${set}: ${rows.length} records in ${Math.round((Date.now() - started) / 1000)} s`);
   }
+  // The day of the last complete read. A source that fails keeps its old data and its old day.
+  const days = JSON.parse(await readFile(DAYS, "utf8").catch(() => "{}")) as Record<string, string>;
+  await replace(DAYS, `${JSON.stringify({ ...days, [name]: new Date().toISOString().slice(0, 10) }, null, 2)}\n`);
 }

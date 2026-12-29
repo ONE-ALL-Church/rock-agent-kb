@@ -21,6 +21,8 @@ export type ReadFile = (path: string) => Promise<Response>;
 /** The parts of a build that stay in memory. */
 export type Parts = { index: ArrayBuffer; cards: string; vectors: ArrayBuffer; pieces: string; table: ArrayBuffer; meta: Meta };
 
+const MOST_FILES = 80;
+
 export class Store {
   readonly index: SearchIndex;
   readonly meta: Meta;
@@ -29,7 +31,7 @@ export class Store {
   #cards: (Card | undefined)[];
   #meaning: Meaning;
   #read: ReadFile;
-  #files = new Map<string, Promise<unknown>>();
+  #files = new Map<string, unknown>();
   #ids: Map<string, number> | null = null;
   #aliases: Map<string, number> | null = null;
 
@@ -76,23 +78,20 @@ export class Store {
   lava = () => this.#file<LavaFacts>("lava.json");
   changes = () => this.#file<ChangeList>("changes.json");
 
-  #file<T>(name: string): Promise<T> {
+  /** Keeps the files used last. Only finished reads are kept, because a request must not wait for another one's read. */
+  async #file<T>(name: string): Promise<T> {
     const known = this.#files.get(name);
-    if (known) {
-      // Most recently used last, so the oldest is dropped first.
+    if (known !== undefined) {
       this.#files.delete(name);
       this.#files.set(name, known);
-      return known as Promise<T>;
+      return known as T;
     }
-    const loading = this.#read(`/_data/${name}`).then((response) => {
-      if (!response.ok) throw new Error(`Data file ${name} is missing (${response.status})`);
-      return response.json() as Promise<T>;
-    });
-    // A failed read must not be remembered.
-    loading.catch(() => this.#files.delete(name));
-    this.#files.set(name, loading);
-    if (this.#files.size > 80) this.#files.delete(this.#files.keys().next().value as string);
-    return loading;
+    const response = await this.#read(`/_data/${name}`);
+    if (!response.ok) throw new Error(`Data file ${name} is missing (${response.status})`);
+    const value = (await response.json()) as T;
+    this.#files.set(name, value);
+    if (this.#files.size > MOST_FILES) this.#files.delete(this.#files.keys().next().value as string);
+    return value;
   }
 
   /** Turns whatever an agent has (an id, an address, "#6919", "Group.Members") into a record. */

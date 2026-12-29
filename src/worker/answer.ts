@@ -33,17 +33,17 @@ const NOTHING = "Nothing in this knowledge base answers that.";
 
 export async function answerSearch(store: Store, query: string, options: SearchOptions & { state?: string | null }): Promise<SearchAnswer> {
   const question = query.replace(/\s+/g, " ").trim();
-  const { limit = 8 } = options;
+  const { limit = 6 } = options;
   const result = question ? store.search(question, { ...options, limit: options.state ? 60 : limit }) : { hits: browse(store, options), confident: true, unknown: [] };
   const wanted = options.state?.toLowerCase();
   const hits = (wanted ? result.hits.filter((hit) => hit.card.facts.state?.toLowerCase().includes(wanted)) : result.hits).slice(0, limit);
   if (hits.length === 0) return { text: `${NOTHING} ${advice(question)}`, found: 0, confident: false, cards: [] };
-  const passages = await Promise.all(hits.map(async (hit) => bestPassage(withoutFacts(hit.card, await store.text(hit.record)), question || hit.card.title, 300).text));
+  const passages = await Promise.all(hits.map(async (hit) => bestPassage(newInText(hit.card, await store.text(hit.record)), question || hit.card.title, 300).text));
   const spelling = result.unknown.filter((entry) => entry.used).map((entry) => `"${entry.word}" as "${entry.used}"`);
   const head = result.confident
     ? `${hits.length} result${hits.length === 1 ? "" : "s"}${question ? ` for "${shorten(question, 80)}"` : ""}. Use kb_fetch with an id to read one in full.`
     : `No clear answer here for "${shorten(question, 80)}". The closest records follow. Treat them as leads, and say so if none of them fits. ${advice(question)}`;
-  const lines = hits.map((hit, i) => `${i + 1}. [${KIND_NAMES[hit.card.kind]}] ${hit.card.title}\n   id: ${hit.card.id}\n   ${passages[i]}\n   ${factLine(hit.card)} · ${hit.card.url}`);
+  const lines = hits.map((hit, i) => `${i + 1}. [${KIND_NAMES[hit.card.kind]}] ${hit.card.title}\n   id: ${hit.card.id}${passages[i] ? `\n   ${passages[i]}` : ""}\n   ${factLine(hit.card)} · ${hit.card.url}`);
   const upgrade = /\b(?:upgrad|from v?\d{2}|between v?\d{2}|jump\w* (?:straight )?to)\b/i.test(question) && /\d{2}/.test(question) ? "\n\nFor a full list of changes between two releases, use kb_upgrade." : "";
   return {
     text: `${head}${spelling.length > 0 ? ` Read ${spelling.join(" and ")}.` : ""}\n\n${lines.join("\n\n")}${upgrade}`,
@@ -59,11 +59,14 @@ function advice(question: string): string {
   return "For general product help, use Rock's official documentation or its own knowledge base.";
 }
 
-/** Issue and idea texts start with the facts that are already on the last line. */
-function withoutFacts(card: Card, text: string): string {
-  if (card.kind === "issue") return text.replace(/^[^\n]*\n\n/, "").replace(/The report itself is on GitHub:.*$/s, "").trim() || text;
-  if (card.kind === "lava" || card.kind === "guide" || card.kind === "fact") return text.replace(/\n\nSources: .*$/s, "");
-  return text;
+/** The part of a record that its result line does not already say. */
+function newInText(card: Card, text: string): string {
+  if (card.kind === "issue") return text.replace(/^[^\n]*\n\n/, "").replace(/The report itself is on GitHub:.*$/s, "");
+  if (card.kind === "page") return (text.split("\n")[0] ?? "").replace(/^[^:]*: /, "");
+  if (card.kind === "idea") return card.facts.type ? `Category: ${card.facts.type}.` : "";
+  if (card.id.startsWith("shared-recipe/")) return text.replace(/\n\nThe steps and code are on the page:.*$/s, "");
+  if (card.facts.type === "property") return text.replace(/\n\nPart of [^\n]*$/, "");
+  return text.replace(/\n\nSources: .*$/s, "");
 }
 
 /** With no question: the newest or most wanted records that fit the filters. */
@@ -79,7 +82,7 @@ function browse(store: Store, options: SearchOptions & { state?: string | null }
     found.push({ record, card });
   }
   const rank = (card: Card) => (card.kind === "idea" ? String(card.facts.votes ?? 0).padStart(6, "0") : (card.facts.date ?? ""));
-  return found.sort((a, b) => (rank(a.card) < rank(b.card) ? 1 : -1)).slice(0, options.limit ?? 8);
+  return found.sort((a, b) => (rank(a.card) < rank(b.card) ? 1 : -1)).slice(0, options.limit ?? 6);
 }
 
 export type FetchAnswer = { text: string; found: number; records: { card: Card; text: string }[] };

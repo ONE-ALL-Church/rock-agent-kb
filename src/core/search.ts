@@ -42,7 +42,7 @@ export type SearchResult = {
 };
 
 /** Settings found on practice questions (see eval/README.md). */
-export const TUNING = { meaning: 0.35, synonym: 0.5, part: 0.6, coverFloor: 0.35, phrase: 0.35, title: 0.4, incidental: 0.55, topicalRate: 4 };
+export const TUNING = { meaning: 0.35, synonym: 0.5, part: 0.6, coverFloor: 0.35, phrase: 0.35, title: 0.4, incidental: 0.55, topicalRate: 4, property: 0.6 };
 
 /** How much each kind counts before the question is considered. */
 export const KIND_WEIGHT: Record<Kind, number> = { guide: 1.2, fact: 1.08, lesson: 1.05, recipe: 0.86, lava: 0.95, model: 0.85, issue: 0.8, idea: 0.65, release: 0.78, page: 1 };
@@ -59,7 +59,12 @@ const INTENTS: readonly { words: RegExp; boost: Partial<Record<Kind, number>> }[
   { words: /\b(documentation|docs?|manual|official|where (?:is|are) the|training)\b/i, boost: { page: 1.3 } },
 ];
 
+/** "registration template" asks for the subject, not for one of the 5,000 properties that repeat its name. */
+const namesSubject = (query: string): boolean => query.trim().split(/\s+/).length <= 3 && !/\b(?:propert(?:y|ies)|columns?|tables?|sql|joins?|database|schema|enum)\b/i.test(query) && !/[a-z][A-Z]|\w\.[A-Z]|\w_\w/.test(query);
+
 const RERANK = 80;
+/** A word in no more records than this may be a typing mistake that somebody else made too. */
+const RARE = 3;
 
 type Word = { term: number; weight: number }[];
 
@@ -88,6 +93,14 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
       const close = nearest(index, token.term);
       unknown.push({ word: token.word, used: close >= 0 ? (index.terms[close] as string) : null });
       own = close;
+    } else if (own >= 0 && token.term.length > 6 && (index.frequency[own] ?? 0) <= RARE) {
+      // Someone's bug report has the same typing mistake. Look for the usual spelling too.
+      const close = nearest(index, token.term, (index.frequency[own] ?? 0) * 40 + 40);
+      if (close >= 0 && close !== own) {
+        unknown.push({ word: token.word, used: index.terms[close] as string });
+        variants.push({ term: own, weight: TUNING.synonym });
+        own = close;
+      }
     }
     if (own >= 0) variants.push({ term: own, weight: 1 });
     for (const other of expand(token.term)) {
@@ -126,6 +139,7 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
   const version = parseVersion(options.version ?? /\bv?(\d{2}(?:\.\d{1,2})?)\b/.exec(query)?.[1] ?? "");
   const area = options.area ? AREAS.findIndex((entry) => entry.id === options.area) : -1;
   const today = yearOf(options.today);
+  const propertyWeight = namesSubject(query) ? TUNING.property : 1;
   const candidates: { record: number; score: number; cover: number }[] = [];
   for (let record = 0; record < index.count; record += 1) {
     const score = scores[record] as number;
@@ -148,6 +162,7 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
     let score = candidate.score * KIND_WEIGHT[entry.kind] * (1 + TUNING.phrase * phrase(index, candidate.record, terms)) * (1 + TUNING.title * titleMatch(index, candidate.record, terms)) * freshness(entry, today);
     for (const boost of boosts) score *= boost[entry.kind] ?? 1;
     if (version) score *= versionFit(entry, version);
+    if (entry.facts.type === "property") score *= propertyWeight;
     hits.push({ record: candidate.record, card: entry, score, cover: candidate.cover, like: 0 });
   }
   // Filters can hide the best words' records deep in the list, so look through all of them.
@@ -283,7 +298,7 @@ function spread(hits: readonly Hit[], limit: number, single: boolean): Hit[] {
 }
 
 /** The most common indexed word within one or two typing mistakes, or -1. */
-export function nearest(index: SearchIndex, term: string): number {
+export function nearest(index: SearchIndex, term: string, least = 3): number {
   const allowed = term.length > 7 ? 2 : 1;
   let best = -1;
   let bestDistance = allowed + 1;
@@ -293,7 +308,7 @@ export function nearest(index: SearchIndex, term: string): number {
     if (Math.abs(other.length - term.length) > allowed || other.length < 3) continue;
     if (other[0] !== term[0] && other[1] !== term[1]) continue;
     const count = index.frequency[i] ?? 0;
-    if (count < 3) continue;
+    if (count < least) continue;
     const distance = editDistance(term, other, Math.min(allowed, bestDistance));
     if (distance < bestDistance || (distance === bestDistance && count > bestCount)) {
       best = i;

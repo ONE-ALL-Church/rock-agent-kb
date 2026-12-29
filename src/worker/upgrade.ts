@@ -22,15 +22,15 @@ export function attention(text: string): number {
 
 const LIMITS = { action: 28, security: 6, added: 10, improved: 6, fixed: 8, open: 8, later: 8, data: 12 };
 
-export async function answerUpgrade(store: Store, from: string, to: string, areaText?: string | null): Promise<{ text: string; found: number }> {
+export async function answerUpgrade(store: Store, from: string, to: string, areaText?: string | null): Promise<{ text: string; found: number; failed?: boolean }> {
   const list = await store.changes();
   const start = parseVersion(from);
   const newest = store.meta.rock.newestRelease;
   const end = parseVersion(/^(?:latest|newest|current)$/i.test(to.trim()) || !to.trim() ? newest : to);
-  if (!start || !end) return { text: `Give two Rock releases, such as from "17.4" to "${newest}".`, found: 0 };
-  if (compareVersions(start, end) >= 0) return { text: `"${from}" is not older than "${to}". The newest release here is ${newest}.`, found: 0 };
+  if (!start || !end) return { text: `Give two Rock releases, such as from "17.4" to "${newest}".`, found: 0, failed: true };
+  if (compareVersions(start, end) >= 0) return { text: `"${from}" is not older than "${to}". The newest release here is ${newest}.`, found: 0, failed: true };
   const area = areaText ? findArea(areaText) : null;
-  if (areaText && !area) return { text: `"${areaText}" is not a topic area. Areas: ${AREAS.map((entry) => entry.id).join(", ")}.`, found: 0 };
+  if (areaText && !area) return { text: `"${areaText}" is not a topic area. Areas: ${AREAS.map((entry) => entry.id).join(", ")}.`, found: 0, failed: true };
 
   const releases = new Map(list.releases.map((release) => [release.version, { ...release, parsed: parseVersion(release.version) as Version }]));
   const target = pickRelease([...releases.values()].map((release) => release.parsed), end);
