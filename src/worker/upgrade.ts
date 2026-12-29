@@ -1,0 +1,127 @@
+/** What changes between two Rock releases: new, changed, fixed, still broken. */
+import type { Change } from "../build/extras.ts";
+import { AREAS, findArea } from "../core/areas.ts";
+import { compareVersions, fixState, formatVersion, parseVersion, type Version } from "../core/versions.ts";
+import { MOST_CHARACTERS, shorten } from "./answer.ts";
+import type { Store } from "./store.ts";
+
+/** What Rock writes when an upgrade can break or change something you use. Strongest first. */
+const SIGNS: readonly [number, RegExp][] = [
+  [5, /\bbreaking change\b|\btech(?:nical)?[ -]bulletin\b/i],
+  [4, /\b(?:may|could|might) (?:also )?(?:affect|remove|change|break|stop)\b|\bwhich affects\b|\b(?:will|still) needs? (?:a|an|to)\b|\bneeds a new\b|\bstops? (?:working|connecting)\b|\bto keep \w+ing\b/i],
+  [3, /\b(?:remov(?:ed|ing)|retir(?:ed|ing)|dropp(?:ed|ing)) (?:[\w"'().,/-]+ ){0,14}?(?:support|blocks?|pages?|sites?|themes?|layouts?|endpoints?|logins?|keys?|tables?|models?|propert(?:y|ies)|columns?|components?|providers?|jobs?|actions?|filters?|commands?|methods?)\b|\b(?:remove|drop) support for\b/i],
+  [3, /\b(?:blocks?|pages?|components?|endpoints?|table|model|property|setting|filter|job|provider)\b[^.]{0,40}\b(?:has|have|was|were) been (?:removed|retired|renamed|replaced)\b|\b(?:blocks?|pages?) were replaced\b/i],
+  [2, /\bobsoleted?\b|\bdeprecated\b|\brenamed (?:the|to|from|existing)\b|\breplacing the\b|\bno longer (?:supported|available|included|works?|exists?)\b|\bis replaced once\b/i],
+  [2, /\bnow requires?\b|\ba required setting\b|\bsecurity by requiring\b|\b(?:on|off|staff|administrators|denying [^.]{0,90}|now [^.]{0,90}) by default\b|\bchanged the default\b|\bautomatic data migration\b|\balso migrated\b/i],
+];
+
+/** How likely a change needs a look before the upgrade, 0 to 5. */
+export function attention(text: string): number {
+  return SIGNS.find(([, pattern]) => pattern.test(text))?.[0] ?? 0;
+}
+
+const LIMITS = { action: 28, security: 6, added: 10, improved: 6, fixed: 8, open: 8, later: 8, data: 12 };
+
+export async function answerUpgrade(store: Store, from: string, to: string, areaText?: string | null): Promise<{ text: string; found: number }> {
+  const list = await store.changes();
+  const start = parseVersion(from);
+  const newest = store.meta.rock.newestRelease;
+  const end = parseVersion(/^(?:latest|newest|current)$/i.test(to.trim()) || !to.trim() ? newest : to);
+  if (!start || !end) return { text: `Give two Rock releases, such as from "17.4" to "${newest}".`, found: 0 };
+  if (compareVersions(start, end) >= 0) return { text: `"${from}" is not older than "${to}". The newest release here is ${newest}.`, found: 0 };
+  const area = areaText ? findArea(areaText) : null;
+  if (areaText && !area) return { text: `"${areaText}" is not a topic area. Areas: ${AREAS.map((entry) => entry.id).join(", ")}.`, found: 0 };
+
+  const releases = new Map(list.releases.map((release) => [release.version, { ...release, parsed: parseVersion(release.version) as Version }]));
+  const target = pickRelease([...releases.values()].map((release) => release.parsed), end);
+  const targetDate = releases.get(formatVersion(target))?.date ?? "9999";
+  /** A release belongs to the path when its changes are in the target but not in the start. */
+  const onPath = (version: string) => {
+    const release = releases.get(version);
+    if (!release) return false;
+    const { parsed, date } = release;
+    if (parsed[0] === target[0]) return compareVersions(parsed, target) <= 0 && compareVersions(parsed, start) > 0;
+    return compareVersions(parsed, start) > 0 && (parsed[0] ?? 0) < (target[0] ?? 0) && (date ?? "9999") <= targetDate;
+  };
+  /** Changes that the start release already had. */
+  const alreadyThere = (change: Change) => change.versions.some((version) => {
+    const parsed = parseVersion(version);
+    return parsed !== null && compareVersions(parsed, start) <= 0;
+  });
+  const changes = list.changes.filter((change) => change.versions.some(onPath) && !alreadyThere(change) && (!area || change.areas.includes(area.id)));
+
+  const used = new Set<Change>();
+  const take = (test: (change: Change) => boolean, most: number) => {
+    const found = changes.filter((change) => !used.has(change) && test(change));
+    for (const change of found) used.add(change);
+    return { all: found.length, shown: found.sort((a, b) => rank(b) - rank(a)).slice(0, most) };
+  };
+  const line = (change: Change) => `- ${shortNote(change.text, 260)} (${change.module}; ${change.versions.filter(onPath).join(", ")}${change.issues.length > 0 ? `; ${change.issues.slice(0, 3).map((issue) => `issue/${issue}`).join(", ")}` : ""})`;
+  const scale = area ? 2.5 : 1;
+  const sections: string[] = [];
+  const section = (title: string, found: { all: number; shown: Change[] }) => {
+    if (found.all > 0) sections.push(`## ${title} (${found.all})\n\n${found.shown.map(line).join("\n")}${found.all > found.shown.length ? `\n- ... and ${found.all - found.shown.length} more` : ""}`);
+  };
+  section("Check before you upgrade", take((change) => attention(change.text) >= (change.type === "fixed" ? 5 : 2), Math.round(LIMITS.action * scale)));
+  section("New", take((change) => change.type === "added", Math.round(LIMITS.added * scale)));
+  section("Security", take((change) => change.type === "security", Math.round(LIMITS.security * scale)));
+  section("Improved", take((change) => change.type === "improved", Math.round(LIMITS.improved * scale)));
+  section("Fixed", take((change) => change.type === "fixed", Math.round(LIMITS.fixed * scale)));
+
+  // Bugs that the target still has.
+  const open: string[] = [];
+  const later: { text: string; date: string }[] = [];
+  for (let record = 0; record < store.size; record += 1) {
+    const card = store.card(record);
+    if (card.kind !== "issue" || card.facts.product !== "core" || (area && !card.areas.includes(area.id))) continue;
+    const reported = (card.facts.reported ?? []).map(parseVersion).filter((version): version is Version => version !== null);
+    if (!reported.some((version) => version[0] === target[0] || (version[0] ?? 0) === (target[0] ?? 0) - 1)) continue;
+    const fixed = (card.facts.fixed ?? []).map(parseVersion).filter((version): version is Version => version !== null);
+    if (card.facts.state === "open") open.push(`- ${shorten(card.title, 150)} (${card.id}, reported on ${card.facts.reported?.join(", ")})`);
+    else if (fixed.length > 0 && reported.some((version) => version[0] === target[0] && compareVersions(version, target) <= 0) && fixState(target, fixed) === "not-fixed") later.push({ text: `- ${shorten(card.title, 150)} (${card.id}, fixed in ${card.facts.fixed?.join(", ")})`, date: card.facts.date ?? "" });
+  }
+  if (later.length > 0) sections.push(`## Bugs reported in ${target[0]}.x and fixed only after ${formatVersion(target)} (${later.length})\n\n${later.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, Math.round(LIMITS.later * scale)).map((entry) => entry.text).join("\n")}`);
+  if (open.length > 0) sections.push(`## Open bugs reported on ${(target[0] ?? 0) - 1}.x or ${target[0]}.x (${open.length})\n\n${open.slice(0, Math.round(LIMITS.open * scale)).join("\n")}`);
+
+  // Model properties and merge fields that appear or disappear.
+  const lineOf = (version: string) => parseVersion(version)?.[0];
+  const differ = list.differences.filter((entry) => (!area || entry.areas.includes(area.id)) && entry.of.some((version) => lineOf(version) === start[0]) && entry.of.some((version) => lineOf(version) === target[0]));
+  const has = (entry: { in: string[] }, major: number | undefined) => entry.in.some((version) => lineOf(version) === major);
+  const gone = start[0] === target[0] ? [] : differ.filter((entry) => has(entry, start[0]) && !has(entry, target[0]));
+  const added = start[0] === target[0] ? [] : differ.filter((entry) => !has(entry, start[0]) && has(entry, target[0]));
+  const names = (entries: { name: string }[]) => `${entries.slice(0, Math.round(LIMITS.data * scale)).map((entry) => `\`${entry.name}\``).join(", ")}${entries.length > LIMITS.data * scale ? `, and ${entries.length - Math.round(LIMITS.data * scale)} more` : ""}`;
+  if (gone.length > 0) sections.push(`## Properties and merge fields that are gone (${gone.length})\n\nCheck Lava, SQL, and data views that use them: ${names(gone)}.`);
+  if (added.length > 0) sections.push(`## New properties and merge fields (${added.length})\n\n${names(added)}.`);
+
+  const path = [...releases.keys()].filter(onPath);
+  const status = releases.get(formatVersion(target))?.status;
+  const head = `# Rock ${formatVersion(start)} to ${formatVersion(target)}${area ? `: ${area.title}` : ""}\n\n${changes.length} changes in ${path.length} releases.${status && /alpha|beta|test/i.test(status) ? ` Rock ${formatVersion(target)} is not a production release (${status}).` : ""}${area ? "" : ` Add area (for example check-in) for a complete list of one part of Rock.`}`;
+  const foot = `From Rock's release notes, public issue tracker, and source code. Before you upgrade, read the technical bulletins (https://www.rockrms.com/tech-bulletin), and test on a copy first.`;
+  let text = head;
+  let left = 0;
+  for (const part of sections) {
+    if (text.length + part.length + foot.length + 100 > MOST_CHARACTERS) left += 1;
+    else text += `\n\n${part}`;
+  }
+  return { text: `${text}${left > 0 ? `\n\n(${left} sections left out for length. Add area to see them.)` : ""}\n\n${foot}`, found: changes.length };
+}
+
+/** The asked release if it is known; "19" means the newest 19.x. */
+function pickRelease(known: readonly Version[], wanted: Version): Version {
+  const exact = known.find((version) => compareVersions(version, wanted) === 0);
+  if (exact && wanted.length > 1) return exact;
+  const line = known.filter((version) => version[0] === wanted[0]).sort(compareVersions);
+  if (wanted.length === 1) return line.at(-1) ?? wanted;
+  return line.filter((version) => compareVersions(version, wanted) <= 0).at(-1) ?? wanted;
+}
+
+function rank(change: Change): number {
+  return attention(change.text) * 2 + Math.min(2, change.issues.length) + (change.type === "security" ? 1 : 0) + Math.min(1, change.text.length / 400);
+}
+
+/** Shortens a note but keeps the address of its technical bulletin. */
+function shortNote(text: string, length: number): string {
+  const short = shorten(text, length);
+  const address = short === text ? undefined : /https?:\/\/\S*[^\s.,;:)]/.exec(text)?.[0];
+  return address && !short.includes(address) ? `${short.replace(/\s*(?:See|Read)?\s*(?:https?:\S*)?\.{3}$/, "...")} See ${address}` : short;
+}

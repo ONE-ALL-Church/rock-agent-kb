@@ -1,14 +1,14 @@
 .DS_Store
-.venv/
-__pycache__/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-*.pyc
-docs/log/
+.wrangler/
+node_modules/
+
+# Built from data/ and knowledge/
+dist/
+
+# Collected from public sources. It lives on the "data" branch.
 data/
-service/dist/
-service/.wrangler/
-service/node_modules/
-agent/*.generated.tmp
-clients/python/uv.lock
+
+# Python client
+__pycache__/
+*.egg-info/
+.venv/

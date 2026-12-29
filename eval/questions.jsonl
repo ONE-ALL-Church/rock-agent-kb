@@ -1,0 +1,170 @@
+{"id": "q001", "category": "howto", "style": "natural", "question": "How do I let parents add a grandparent who is allowed to pick up their kids from children's ministry?", "set": "test"}
+{"id": "q002", "category": "howto", "style": "natural", "question": "How can I make the public group finder only show small groups that still have open spots?", "set": "dev"}
+{"id": "q003", "category": "howto", "style": "keyword", "question": "check-in label printer setup", "set": "dev"}
+{"id": "q004", "category": "howto", "style": "natural", "question": "What's the best way to set an age and grade range on a kids room so only the right children see it at check-in?", "set": "test"}
+{"id": "q005", "category": "howto", "style": "agent", "question": "Configure GroupType schedule confirmation and reminder system communications for Group Scheduler volunteers", "set": "dev"}
+{"id": "q006", "category": "howto", "style": "natural", "question": "How do I set up an early bird price on an event registration that goes up automatically after a certain date?", "set": "dev"}
+{"id": "q007", "category": "howto", "style": "messy", "question": "how do i make a sign up form where people can pay a deposit now and rest later for camp", "set": "test"}
+{"id": "q008", "category": "howto", "style": "keyword", "question": "recurring giving page setup", "set": "dev"}
+{"id": "q009", "category": "howto", "style": "natural", "question": "We want donors to be able to give to a specific mission trip fund that isn't listed on the main giving page. How do we link straight to it?", "set": "dev"}
+{"id": "q010", "category": "howto", "style": "natural", "question": "How do I enter a multi-year pledge campaign and show each family their progress toward it?", "set": "dev"}
+{"id": "q011", "category": "howto", "style": "agent", "question": "Enable two-way SMS: SMS Phone Number defined value, Twilio transport, SMS Pipeline configuration steps", "set": "dev"}
+{"id": "q012", "category": "howto", "style": "natural", "question": "How do I set up SPF, DKIM and DMARC so bulk email from Rock stops landing in spam?", "set": "test"}
+{"id": "q013", "category": "howto", "style": "messy", "question": "need texting keyword like people text CAMP and get a reply back w link", "set": "dev"}
+{"id": "q014", "category": "howto", "style": "natural", "question": "I want a workflow that emails the facilities team when a room request is submitted and waits for someone to approve or deny it.", "set": "dev"}
+{"id": "q015", "category": "howto", "style": "agent", "question": "Persisted workflow with Delay action to send follow-up 3 days after form submission; processing interval settings", "set": "test"}
+{"id": "q016", "category": "howto", "style": "keyword", "question": "custom homepage theme creation", "set": "test"}
+{"id": "q017", "category": "howto", "style": "natural", "question": "How can I add a page to our external site that only logged-in church members can see?", "set": "test"}
+{"id": "q018", "category": "howto", "style": "natural", "question": "How do I set up a sermon series content channel with speaker, video and audio fields so new messages show on the website?", "set": "dev"}
+{"id": "q019", "category": "howto", "style": "keyword", "question": "content channel approval workflow", "set": "test"}
+{"id": "q020", "category": "howto", "style": "natural", "question": "How do I build a data view of people who attended at least twice in the last six weeks but aren't in any small group?", "set": "dev"}
+{"id": "q021", "category": "howto", "style": "agent", "question": "Persist a DataView on a schedule and use it as a Communication List segment", "set": "test"}
+{"id": "q022", "category": "howto", "style": "natural", "question": "Can I schedule a report to be emailed to our pastors every Monday morning?", "set": "test"}
+{"id": "q023", "category": "howto", "style": "natural", "question": "How do I set up connection requests so people interested in serving get assigned to a follow-up volunteer by campus?", "set": "test"}
+{"id": "q024", "category": "howto", "style": "messy", "question": "setup steps for baptism membership etc so we can see where people are in there journey", "set": "dev"}
+{"id": "q025", "category": "howto", "style": "agent", "question": "Create a StreakType linked to weekly attendance and award an Achievement after 4 consecutive weeks", "set": "dev"}
+{"id": "q026", "category": "howto", "style": "natural", "question": "What's the right way to merge two duplicate people records without losing giving history?", "set": "dev"}
+{"id": "q027", "category": "howto", "style": "natural", "question": "How do I restrict who can see pastoral notes on a person's profile to just the care team?", "set": "dev"}
+{"id": "q028", "category": "howto", "style": "keyword", "question": "two factor authentication staff", "set": "dev"}
+{"id": "q029", "category": "howto", "style": "natural", "question": "How do I let group leaders take attendance from their phones without giving them access to the internal Rock site?", "set": "test"}
+{"id": "q030", "category": "howto", "style": "natural", "question": "We're launching the church app. How do I add push notifications and send one to just the youth parents?", "set": "dev"}
+{"id": "q031", "category": "howto", "style": "agent", "question": "Deploy Rock TV application to Apple TV: site configuration, pages, and publishing requirements", "set": "test"}
+{"id": "q032", "category": "howto", "style": "natural", "question": "How do I create an online class with quizzes for new volunteers using the learning management features?", "set": "dev"}
+{"id": "q033", "category": "howto", "style": "keyword", "question": "move rock to azure", "set": "dev"}
+{"id": "q034", "category": "howto", "style": "agent", "question": "Create a ServiceJob running a SQL script nightly, cron expression and failure notification emails", "set": "test"}
+{"id": "q035", "category": "howto", "style": "natural", "question": "How do I set up an AI agent in Rock v19 and control which skills and data it can get to?", "set": "dev"}
+{"id": "q036", "category": "symptom", "style": "natural", "question": "Our emails have been sitting in pending for hours and nothing is going out. What should I check?", "set": "dev"}
+{"id": "q037", "category": "symptom", "style": "natural", "question": "The registration balance is wrong after someone applies a discount code to a family of four. Why?", "set": "dev"}
+{"id": "q038", "category": "symptom", "style": "messy", "question": "kiosk says no locations are open but service starts in 20 min!!", "set": "dev"}
+{"id": "q039", "category": "symptom", "style": "keyword", "question": "labels not printing zebra", "set": "test"}
+{"id": "q040", "category": "symptom", "style": "natural", "question": "A child doesn't show up as eligible for any room at check-in even though their birthdate looks correct.", "set": "test"}
+{"id": "q041", "category": "symptom", "style": "natural", "question": "One family can't be found when they type their phone number at the check-in station.", "set": "dev"}
+{"id": "q042", "category": "symptom", "style": "agent", "question": "Workflow stuck Active, Form action never advances; ProcessWorkflows job and LastProcessedDateTime troubleshooting", "set": "dev"}
+{"id": "q043", "category": "symptom", "style": "natural", "question": "Volunteers say they never received their serving schedule request emails, but the schedule shows them as pending.", "set": "dev"}
+{"id": "q044", "category": "symptom", "style": "keyword", "question": "SMS replies not showing", "set": "test"}
+{"id": "q045", "category": "symptom", "style": "natural", "question": "Some recurring gifts charged at the gateway never showed up as transactions in Rock.", "set": "dev"}
+{"id": "q046", "category": "symptom", "style": "natural", "question": "Year-end contribution statements are leaving out gifts that the spouse made. How do I fix that?", "set": "dev"}
+{"id": "q047", "category": "symptom", "style": "messy", "question": "giving total on the dashboard dont match the batch report", "set": "dev"}
+{"id": "q048", "category": "symptom", "style": "agent", "question": "Rock site slow after restart; cache warmup, app pool recycling and SQL Server memory diagnostics", "set": "test"}
+{"id": "q049", "category": "symptom", "style": "natural", "question": "Every morning the first person to load our website waits almost a minute. Is that normal?", "set": "dev"}
+{"id": "q050", "category": "symptom", "style": "keyword", "question": "job failing timeout expired", "set": "dev"}
+{"id": "q051", "category": "symptom", "style": "natural", "question": "I changed a Lava template in a block but visitors still see the old version of the page.", "set": "dev"}
+{"id": "q052", "category": "symptom", "style": "natural", "question": "A staff member gets 'you are not authorized to view this' on a report even though they're in the right security role.", "set": "dev"}
+{"id": "q053", "category": "symptom", "style": "messy", "question": "ppl keep getting locked out of there login and password reset email never comes", "set": "test"}
+{"id": "q054", "category": "symptom", "style": "natural", "question": "Our data view runs fine in preview with few filters but times out once I add the giving filter.", "set": "dev"}
+{"id": "q055", "category": "symptom", "style": "agent", "question": "Communication recipients marked Failed with bounced email; IsEmailActive flag and how to reactivate", "set": "test"}
+{"id": "q056", "category": "symptom", "style": "natural", "question": "People who registered for the retreat weren't added to the group that the registration is linked to.", "set": "test"}
+{"id": "q057", "category": "symptom", "style": "keyword", "question": "duplicate person after registration", "set": "test"}
+{"id": "q058", "category": "symptom", "style": "natural", "question": "The confirmation email for our event shows raw curly braces instead of the registrant's name.", "set": "dev"}
+{"id": "q059", "category": "symptom", "style": "natural", "question": "Images we upload to the website appear broken after we moved servers.", "set": "test"}
+{"id": "q060", "category": "symptom", "style": "messy", "question": "group finder map is just blank / grey since last week", "set": "dev"}
+{"id": "q061", "category": "symptom", "style": "natural", "question": "Attendance numbers in our weekend metric are double what the head counters reported.", "set": "test"}
+{"id": "q062", "category": "symptom", "style": "agent", "question": "Obsidian block shows endless spinner, browser console 401 on BlockActions for anonymous visitors", "set": "dev"}
+{"id": "q063", "category": "symptom", "style": "natural", "question": "Push notifications arrive on Android but not on iPhones for our church app.", "set": "dev"}
+{"id": "q064", "category": "symptom", "style": "natural", "question": "An event is on the calendar internally but doesn't appear on the public website calendar.", "set": "test"}
+{"id": "q065", "category": "symptom", "style": "keyword", "question": "search index returns nothing", "set": "dev"}
+{"id": "q066", "category": "symptom", "style": "natural", "question": "Step records aren't being created even though the program has an auto-complete data view.", "set": "dev"}
+{"id": "q067", "category": "symptom", "style": "messy", "question": "cant delete a group it says something about attendance??", "set": "test"}
+{"id": "q068", "category": "symptom", "style": "natural", "question": "Our transaction log database has grown huge and the server disk is almost full.", "set": "dev"}
+{"id": "q069", "category": "symptom", "style": "agent", "question": "Apple Pay button missing on utility payment entry block with MyWell gateway configured", "set": "test"}
+{"id": "q070", "category": "symptom", "style": "natural", "question": "Connection requests aren't getting an assigned connector automatically anymore.", "set": "test"}
+{"id": "q071", "category": "lava", "style": "natural", "question": "What merge fields can I use in a registration confirmation email to list each registrant and their fees?", "set": "dev"}
+{"id": "q072", "category": "lava", "style": "agent", "question": "Available merge fields in Group Finder Lava template: Group, Schedule, Location, distance", "set": "test"}
+{"id": "q073", "category": "lava", "style": "natural", "question": "How do I show the person's first name in an email but fall back to 'Friend' if it's blank?", "set": "dev"}
+{"id": "q074", "category": "lava", "style": "keyword", "question": "lava date format filter", "set": "dev"}
+{"id": "q075", "category": "lava", "style": "natural", "question": "How can I calculate someone's age from their birthdate in Lava?", "set": "test"}
+{"id": "q076", "category": "lava", "style": "agent", "question": "Entity command syntax: group member where expression with sort, limit and securityenabled parameter", "set": "dev"}
+{"id": "q077", "category": "lava", "style": "natural", "question": "Which fields can I put on a child's check-in name tag, like allergies and the security code?", "set": "dev"}
+{"id": "q078", "category": "lava", "style": "messy", "question": "whats the lava to get the workflow attribute value inside the email action", "set": "dev"}
+{"id": "q079", "category": "lava", "style": "natural", "question": "How do I loop through a person's family members and show only the children?", "set": "dev"}
+{"id": "q080", "category": "lava", "style": "keyword", "question": "lava sql command parameters", "set": "test"}
+{"id": "q081", "category": "lava", "style": "agent", "question": "RunLava webrequest command with POST body and Authorization header, parse JSON response", "set": "test"}
+{"id": "q082", "category": "lava", "style": "natural", "question": "Is there a shortcode that makes a video player or a modal popup I can drop into an HTML block?", "set": "test"}
+{"id": "q083", "category": "lava", "style": "natural", "question": "How do I write my own reusable Lava shortcode with parameters?", "set": "dev"}
+{"id": "q084", "category": "lava", "style": "messy", "question": "show total a person gave this year on there dashboard with lava", "set": "dev"}
+{"id": "q085", "category": "lava", "style": "natural", "question": "How can I get a person's mobile phone number formatted nicely in a template?", "set": "dev"}
+{"id": "q086", "category": "lava", "style": "keyword", "question": "PageParameter filter querystring", "set": "dev"}
+{"id": "q087", "category": "lava", "style": "agent", "question": "Attribute filter to read a matrix attribute and iterate AttributeMatrixItems", "set": "dev"}
+{"id": "q088", "category": "lava", "style": "natural", "question": "What's the difference between using Attribute with 'RawValue' versus the formatted value?", "set": "test"}
+{"id": "q089", "category": "lava", "style": "natural", "question": "Can I group a list of events by month in Lava so each month gets its own heading?", "set": "dev"}
+{"id": "q090", "category": "lava", "style": "keyword", "question": "cache tag lava duration", "set": "dev"}
+{"id": "q091", "category": "lava", "style": "agent", "question": "Merge fields in ContentChannelView template for item attributes, StartDateTime and pagination", "set": "dev"}
+{"id": "q092", "category": "lava", "style": "messy", "question": "lava not working in my sms says command not authorized", "set": "test"}
+{"id": "q093", "category": "lava", "style": "natural", "question": "How do I create a personalized link in an email so the person lands on a form already identified, without logging in?", "set": "test"}
+{"id": "q094", "category": "lava", "style": "natural", "question": "In a v19 system, is there a way to debug which merge fields are available on the current page?", "set": "test"}
+{"id": "q095", "category": "lava", "style": "keyword", "question": "interactionwrite lava command", "set": "test"}
+{"id": "q096", "category": "model", "style": "natural", "question": "Which property on a person tells me whether their record is active, inactive or pending?", "set": "test"}
+{"id": "q097", "category": "model", "style": "agent", "question": "SQL join from FinancialTransaction to Person via PersonAlias and FinancialTransactionDetail to FinancialAccount", "set": "test"}
+{"id": "q098", "category": "model", "style": "natural", "question": "How are families stored in the database? Is there a Family table?", "set": "test"}
+{"id": "q099", "category": "model", "style": "keyword", "question": "attributevalue entityid join", "set": "dev"}
+{"id": "q100", "category": "model", "style": "agent", "question": "Relationship between Attendance, AttendanceOccurrence, Group, Location and Schedule", "set": "dev"}
+{"id": "q101", "category": "model", "style": "natural", "question": "Where does a registrant's answer to a custom registration question actually get saved?", "set": "dev"}
+{"id": "q102", "category": "model", "style": "natural", "question": "Can I get the campus of a person's primary family directly from the Person object in Lava?", "set": "dev"}
+{"id": "q103", "category": "model", "style": "agent", "question": "Group.GroupTypeId vs GroupType.InheritedGroupTypeId: resolving inherited attributes in SQL", "set": "dev"}
+{"id": "q104", "category": "model", "style": "keyword", "question": "GroupMemberStatus enum values", "set": "test"}
+{"id": "q105", "category": "model", "style": "natural", "question": "What's the difference between Workflow, WorkflowActivity and WorkflowAction records, and how do I query a form's submitted values?", "set": "dev"}
+{"id": "q106", "category": "model", "style": "agent", "question": "Communication vs CommunicationRecipient: properties for open and click tracking", "set": "test"}
+{"id": "q107", "category": "model", "style": "messy", "question": "which table has the phone numbers and how do i know which one is cell", "set": "test"}
+{"id": "q108", "category": "model", "style": "agent", "question": "Interaction, InteractionComponent, InteractionChannel schema for page view reporting", "set": "dev"}
+{"id": "q109", "category": "model", "style": "natural", "question": "How is a connection request linked to the opportunity, the connector and the person who asked?", "set": "dev"}
+{"id": "q110", "category": "model", "style": "natural", "question": "Is GivingId a real database column I can group by, and how is it built?", "set": "dev"}
+{"id": "q111", "category": "bug", "style": "natural", "question": "Is there anything broken with group scheduling after upgrading to v18?", "set": "dev"}
+{"id": "q112", "category": "bug", "style": "natural", "question": "Has the problem where the new registration form charges people's cards twice been fixed?", "set": "dev"}
+{"id": "q113", "category": "bug", "style": "natural", "question": "What changed with check-in between version 17 and 19 that our kids volunteers need to know about?", "set": "dev"}
+{"id": "q114", "category": "bug", "style": "keyword", "question": "v19 upgrade known issues", "set": "test"}
+{"id": "q115", "category": "bug", "style": "natural", "question": "We're on v16. What are the risks of jumping straight to v19?", "set": "dev"}
+{"id": "q116", "category": "bug", "style": "agent", "question": "Known regressions in Obsidian Group Detail or Group Member List blocks in v18", "set": "test"}
+{"id": "q117", "category": "bug", "style": "messy", "question": "after update our custom lava on the group pages quit working is that a known thing", "set": "dev"}
+{"id": "q118", "category": "bug", "style": "natural", "question": "Is there a bug where scheduled communications send an hour off around daylight saving time?", "set": "dev"}
+{"id": "q119", "category": "bug", "style": "keyword", "question": "next-gen check-in label bug", "set": "test"}
+{"id": "q120", "category": "bug", "style": "agent", "question": "Has the DotLiquid Lava engine been removed; which version makes Fluid mandatory and what breaks", "set": "dev"}
+{"id": "q121", "category": "bug", "style": "natural", "question": "Which version first requires a newer .NET Framework or SQL Server, and what should we check on our server before updating?", "set": "dev"}
+{"id": "q122", "category": "bug", "style": "natural", "question": "Does the v17 email builder have problems with how templates look in Outlook?", "set": "dev"}
+{"id": "q123", "category": "bug", "style": "messy", "question": "contribution statement generator crashing since 17 anyone else", "set": "test"}
+{"id": "q124", "category": "bug", "style": "natural", "question": "Are there known issues with merging people when both records have saved payment methods?", "set": "test"}
+{"id": "q125", "category": "bug", "style": "keyword", "question": "v18 data view performance regression", "set": "test"}
+{"id": "q126", "category": "bug", "style": "agent", "question": "Rock v18.x REST API v2 breaking changes affecting existing v1 integrations", "set": "dev"}
+{"id": "q127", "category": "bug", "style": "natural", "question": "Will upgrading to v19 break our old WebForms-based custom theme?", "set": "test"}
+{"id": "q128", "category": "bug", "style": "natural", "question": "Was the issue with attendance analytics showing the wrong weekend date ever resolved?", "set": "dev"}
+{"id": "q129", "category": "bug", "style": "natural", "question": "Is it safe to use v20 pre-alpha on our production server, and what's new in it?", "set": "dev"}
+{"id": "q130", "category": "bug", "style": "messy", "question": "mobile app login loop after update 17.x fix?", "set": "dev"}
+{"id": "q131", "category": "bug", "style": "agent", "question": "Obsidian Workflow Entry block parity gaps versus legacy block: signatures, person entry, captcha", "set": "test"}
+{"id": "q132", "category": "bug", "style": "natural", "question": "Did something change in v18 that made discount codes with usage limits behave differently?", "set": "test"}
+{"id": "q133", "category": "bug", "style": "keyword", "question": "text-to-give broken after upgrade", "set": "dev"}
+{"id": "q134", "category": "bug", "style": "natural", "question": "Are legacy blocks being removed in upcoming releases, and which ones should we stop relying on?", "set": "dev"}
+{"id": "q135", "category": "bug", "style": "natural", "question": "Why did our scheduled jobs stop running after the last update, and is that a known issue?", "set": "test"}
+{"id": "q136", "category": "idea", "style": "natural", "question": "Is there a built-in way for people to RSVP to a small group meeting, or has someone requested it?", "set": "dev"}
+{"id": "q137", "category": "idea", "style": "natural", "question": "Can Rock send messages through WhatsApp yet, or is that on the roadmap?", "set": "dev"}
+{"id": "q138", "category": "idea", "style": "keyword", "question": "passkey login support planned", "set": "dev"}
+{"id": "q139", "category": "idea", "style": "natural", "question": "Has anyone asked for Tap to Pay on iPhone for in-person donations?", "set": "test"}
+{"id": "q140", "category": "idea", "style": "agent", "question": "Feature request status: native room and resource reservation in Rock core", "set": "dev"}
+{"id": "q141", "category": "idea", "style": "messy", "question": "can volunteers swap shifts with each other or nah", "set": "test"}
+{"id": "q142", "category": "idea", "style": "natural", "question": "Is there any plan to add a dark mode to the internal admin interface?", "set": "test"}
+{"id": "q143", "category": "idea", "style": "keyword", "question": "QR code mobile check-in", "set": "dev"}
+{"id": "q144", "category": "idea", "style": "natural", "question": "Does Rock support waitlists that automatically offer a spot to the next person when someone cancels a registration?", "set": "test"}
+{"id": "q145", "category": "idea", "style": "agent", "question": "Idea or roadmap item for native two-way Microsoft 365 / Google Calendar sync of staff and event schedules", "set": "dev"}
+{"id": "q146", "category": "recipe", "style": "natural", "question": "Has another church built a first-time guest follow-up process I could copy?", "set": "dev"}
+{"id": "q147", "category": "recipe", "style": "keyword", "question": "volunteer application background check recipe", "set": "test"}
+{"id": "q148", "category": "recipe", "style": "natural", "question": "I'm looking for a reusable dashboard that shows group health for our small group coaches.", "set": "test"}
+{"id": "q149", "category": "recipe", "style": "natural", "question": "Is there an example of a parent pager that texts parents from a child's check-in code?", "set": "dev"}
+{"id": "q150", "category": "recipe", "style": "messy", "question": "anyone have a prayer wall example that looks nice for the website", "set": "dev"}
+{"id": "q151", "category": "recipe", "style": "agent", "question": "Community pattern: benevolence intake and multi-step approval workflow with document upload", "set": "dev"}
+{"id": "q152", "category": "recipe", "style": "natural", "question": "Has someone made a staff time-off request system inside Rock that tracks remaining days?", "set": "test"}
+{"id": "q153", "category": "recipe", "style": "keyword", "question": "birthday email automation example", "set": "dev"}
+{"id": "q154", "category": "recipe", "style": "natural", "question": "Does anyone share a serve-team interest survey that automatically creates connection requests based on the answers?", "set": "dev"}
+{"id": "q155", "category": "recipe", "style": "natural", "question": "I want a live countdown and next-service banner on our homepage; has a church already built one?", "set": "test"}
+{"id": "q156", "category": "offtopic", "style": "natural", "question": "How do I import my service plans and song arrangements inside Planning Center Services?", "set": "dev"}
+{"id": "q157", "category": "offtopic", "style": "keyword", "question": "Pushpay statement download donor", "set": "test"}
+{"id": "q158", "category": "offtopic", "style": "natural", "question": "How do I publish a new sermon notes screen in the Subsplash dashboard?", "set": "test"}
+{"id": "q159", "category": "offtopic", "style": "agent", "question": "Kubernetes pod CrashLoopBackOff: inspect previous container logs and liveness probe settings", "set": "dev"}
+{"id": "q160", "category": "offtopic", "style": "natural", "question": "How do I pass params between screens in React Navigation for React Native?", "set": "dev"}
+{"id": "q161", "category": "offtopic", "style": "natural", "question": "What is our campus pastor's personal cell phone number?", "set": "test"}
+{"id": "q162", "category": "offtopic", "style": "messy", "question": "what time does youth group start at our church this wednsday", "set": "test"}
+{"id": "q163", "category": "offtopic", "style": "agent", "question": "Configure the Rock blockchain ledger block to record tithes on Ethereum", "set": "test"}
+{"id": "q164", "category": "offtopic", "style": "natural", "question": "How do I turn on Rock's built-in live video switcher to control our cameras during the service?", "set": "dev"}
+{"id": "q165", "category": "offtopic", "style": "keyword", "question": "best sourdough starter recipe", "set": "dev"}
+{"id": "q166", "category": "offtopic", "style": "natural", "question": "Can you help me write a toast for my brother's wedding?", "set": "dev"}
+{"id": "q167", "category": "offtopic", "style": "messy", "question": "hey hows it goin today", "set": "dev"}
+{"id": "q168", "category": "offtopic", "style": "natural", "question": "How much money did the Johnson family give to our church last quarter?", "set": "test"}
+{"id": "q169", "category": "offtopic", "style": "keyword", "question": "Excel VLOOKUP across sheets", "set": "dev"}
+{"id": "q170", "category": "offtopic", "style": "natural", "question": "Where in Rock do I set up the drone delivery module for dropping off welcome gifts to visitors?", "set": "dev"}

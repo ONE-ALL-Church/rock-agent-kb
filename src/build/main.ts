@@ -1,0 +1,74 @@
+/** Builds dist/: the search index, the record texts, and the web page. Usage: node src/build/main.ts */
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import type { Card } from "../core/search.ts";
+import { buildIndex, encodeIndex } from "../core/index.ts";
+import { embedAll, readTable } from "../core/meaning.ts";
+import { KINDS, type KbRecord } from "../core/record.ts";
+import { compareVersionText } from "../core/versions.ts";
+import { checkRecords } from "./check.ts";
+import { changeList, lavaFacts } from "./extras.ts";
+import { buildRecords, readCollected } from "./records.ts";
+
+/** Records per text file. A search reads one file per result shown. */
+export const SHARD = 48;
+
+const OUT = "dist";
+const started = Date.now();
+const data = readCollected(process.env.ROCK_KB_DATA ?? "data");
+const records = buildRecords("knowledge", data).sort((a, b) => (a.id < b.id ? -1 : 1));
+const problems = checkRecords(records);
+if (problems.length > 0) {
+  for (const { id, problem } of problems.slice(0, 40)) console.error(`${id} ${problem}`);
+  console.error(`${problems.length} problem${problems.length === 1 ? "" : "s"} found. Nothing was built.`);
+  process.exit(1);
+}
+
+const cards = records.map(toCard);
+const index = encodeIndex(buildIndex(records.map((record) => ({ title: record.title, keys: record.keys ?? "", body: record.body ?? record.text }))));
+const vectors = embedAll(readTable(readFileSync("meaning/tokens.txt", "utf8"), new Uint8Array(readFileSync("meaning/table.bin")).buffer), records.map((record) => `${record.title}. ${(record.body ?? record.text).slice(0, 700)}`.replace(/\s+/g, " ")));
+const cardText = cards.map((card) => JSON.stringify(card)).join("\n");
+const lava = JSON.stringify(lavaFacts(data));
+const changes = JSON.stringify(changeList(data));
+
+const hash = createHash("sha256");
+for (const part of [index, cardText, lava, changes, ...records.map((record) => record.text)]) hash.update(part);
+const newest = (rows: readonly { version: string; product?: string }[]) => rows.filter((row) => row.product !== "mobile").map((row) => row.version).sort(compareVersionText).at(-1) ?? "";
+const collected = existsSync(join(process.env.ROCK_KB_DATA ?? "data", "collected.json")) ? (JSON.parse(readFileSync(join(process.env.ROCK_KB_DATA ?? "data", "collected.json"), "utf8")) as Record<string, string>) : {};
+const releases = [...new Set(data.lava.flatMap((row) => row.versions))].sort(compareVersionText);
+const newestRelease = newest(data.releases.filter((row) => !/alpha|beta/i.test(row.status ?? "")));
+const meta = {
+  version: `${new Date().toISOString().slice(0, 10)}-${hash.digest("hex").slice(0, 8)}`,
+  built: new Date().toISOString(),
+  records: Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, records.filter((record) => record.kind === kind).length])),
+  rock: { newestRelease, sourceReleases: releases, newestStable: releases.filter((release) => compareVersionText(release, newestRelease) <= 0).at(-1) ?? "" },
+  collected,
+  shard: SHARD,
+};
+
+rmSync(OUT, { recursive: true, force: true });
+mkdirSync(join(OUT, "assets", "_data", "text"), { recursive: true });
+cpSync("site", join(OUT, "assets"), { recursive: true });
+writeFileSync(join(OUT, "index.bin"), index);
+writeFileSync(join(OUT, "cards.txt"), cardText);
+writeFileSync(join(OUT, "vectors.bin"), vectors);
+writeFileSync(join(OUT, "meta.json"), JSON.stringify(meta, null, 2));
+for (let at = 0; at < records.length; at += SHARD) writeFileSync(join(OUT, "assets", "_data", "text", `${at / SHARD}.json`), JSON.stringify(records.slice(at, at + SHARD).map((record) => record.text)));
+writeFileSync(join(OUT, "assets", "_data", "lava.json"), lava);
+writeFileSync(join(OUT, "assets", "_data", "changes.json"), changes);
+mkdirSync(join(OUT, "assets", "download"), { recursive: true });
+writeFileSync(join(OUT, "assets", "download", "rock-kb.jsonl.gz"), gzipSync(records.map(({ id, kind, title, url, areas, trust, facts, text }) => JSON.stringify({ id, kind, title, url, areas, trust, facts, text })).join("\n"), { level: 9 }));
+cpSync("skill/SKILL.md", join(OUT, "assets", "skill", "SKILL.md"));
+
+const size = (path: string) => `${(statSync(join(OUT, path)).size / 1024 / 1024).toFixed(1)} MB`;
+console.log(`Built ${meta.version}: ${records.length} records in ${((Date.now() - started) / 1000).toFixed(1)} s. Index ${size("index.bin")}, cards ${size("cards.txt")}, vectors ${size("vectors.bin")}, download ${size("assets/download/rock-kb.jsonl.gz")}.`);
+
+function toCard(record: KbRecord): Card {
+  const { id, kind, title, url, areas, trust, facts, was } = record;
+  const kept = Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined && value !== "" && !(Array.isArray(value) && value.length === 0)));
+  const card = { id, kind, title, url, areas, trust, facts: kept, ...(was ? { was } : {}) };
+  // 5,000 properties share their model's address, areas, and releases.
+  return facts.type === "property" ? ({ id, kind, title, facts: { type: "property" } } as unknown as Card) : card;
+}

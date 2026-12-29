@@ -1,0 +1,327 @@
+/** Finds and orders records for a question. Pure functions over the prebuilt index. */
+import { AREAS } from "./areas.ts";
+import { eachPosting, findTerm, type SearchIndex } from "./index.ts";
+import { embed, likeness, type MeaningTable } from "./meaning.ts";
+import type { Facts, Kind, Trust } from "./record.ts";
+import { expand, tokenize } from "./text.ts";
+import { parseVersion, versionCovers, type Version } from "./versions.ts";
+
+/** What the service keeps in memory for every record. */
+export type Card = { id: string; kind: Kind; title: string; url: string; areas: string[]; trust: Trust; facts: Facts; was?: string[] };
+
+/** Lets a search find records that use other words for the same thing. */
+export type Meaning = { table: MeaningTable; vectors: Int8Array };
+
+export type SearchOptions = {
+  meaning?: Meaning | null;
+  kinds?: readonly Kind[];
+  area?: string | null;
+  /** Prefer records that fit this Rock release. */
+  version?: string | null;
+  limit?: number;
+  /** The day of the build, "2026-12-29", to judge how old a record is. */
+  today?: string;
+};
+
+export type Hit = {
+  record: number;
+  card: Card;
+  score: number;
+  /** Share of the question's telling words that the record contains, 0 to 1. */
+  cover: number;
+  /** Likeness in meaning, about 0 to 1. */
+  like: number;
+};
+
+export type SearchResult = {
+  hits: Hit[];
+  /** False when the best record misses most of what was asked. */
+  confident: boolean;
+  /** Words that appear nowhere in the knowledge base, with a close match when there is one. */
+  unknown: { word: string; used: string | null }[];
+};
+
+/** Settings found on practice questions (see eval/README.md). */
+export const TUNING = { meaning: 0.35, synonym: 0.5, part: 0.6, coverFloor: 0.35, phrase: 0.35, title: 0.4, incidental: 0.55, topicalRate: 4 };
+
+/** How much each kind counts before the question is considered. */
+export const KIND_WEIGHT: Record<Kind, number> = { guide: 1.2, fact: 1.08, lesson: 1.05, recipe: 0.86, lava: 0.95, model: 0.85, issue: 0.8, idea: 0.65, release: 0.78, page: 1 };
+
+/** Words that show what someone is looking for. */
+const INTENTS: readonly { words: RegExp; boost: Partial<Record<Kind, number>> }[] = [
+  { words: /\b(bugs?|issues?|broken|regressions?|known (?:issue|problem)s?|fixed|fix(?:es)?|patch(?:ed)?|github)\b/i, boost: { issue: 1.45, release: 1.35 } },
+  { words: /\b(upgrad\w+|updat(?:e|ing) (?:to|from)|release notes?|what'?s new|what (?:has )?changed|changes? (?:in|between)|new in|added in|since v?\d)\b/i, boost: { release: 1.6, issue: 1.1 } },
+  { words: /\b(ideas?|feature requests?|roadmap|planned|on the way|coming|anyone (?:asked|requested)|requested|will rock (?:ever|support)|is there (?:any )?plans?)\b/i, boost: { idea: 1.9 } },
+  { words: /\b(lava|merge ?fields?|merge ?objects?|liquid|template variables?)\b|\{\{|\{%/i, boost: { lava: 1.35, lesson: 1.05 } },
+  { words: /\b(merge ?fields?|available (?:in|to|for)|which fields|what fields)\b/i, boost: { lava: 1.45 } },
+  { words: /\b(recipes?|examples?|patterns?|templates?|sample|has (?:another|any|a) church|anyone (?:built|have|made)|has (?:someone|anyone)|reusable|starter)\b/i, boost: { recipe: 1.5, lesson: 1.15 } },
+  { words: /\b(propert(?:y|ies)|columns?|tables?|models?|entit(?:y|ies)|schema|joins?|foreign key|relationship between)\b/i, boost: { model: 1.6 } },
+  { words: /\b(documentation|docs?|manual|official|where (?:is|are) the|training)\b/i, boost: { page: 1.3 } },
+];
+
+const RERANK = 80;
+
+type Word = { term: number; weight: number }[];
+
+export function search(index: SearchIndex, card: (record: number) => Card, query: string, options: SearchOptions = {}): SearchResult {
+  const { limit = 8 } = options;
+  const groups: { key: string; idf: number; variants: Word }[] = [];
+  const unknown: SearchResult["unknown"] = [];
+  // Rare words tell more, but only when they name a subject. "Morning" is rare and says nothing.
+  const idf = (term: number) => {
+    const count = index.frequency[term] ?? 0;
+    const subject = Math.min(1, (TUNING.topicalRate * (index.topical[term] ?? 0)) / Math.max(1, count));
+    return Math.log(1 + (index.count - count + 0.5) / (count + 0.5)) * (TUNING.incidental + (1 - TUNING.incidental) * subject);
+  };
+
+  const seen = new Set<string>();
+  const tokens = tokenize(query.slice(0, 600));
+  for (const token of tokens) {
+    if (seen.has(token.term)) continue;
+    seen.add(token.term);
+    const variants: Word = [];
+    let own = findTerm(index, token.term);
+    // "ContentChannelView" may only exist as three words. Its parts are searched too, so skip spelling help.
+    const joined = !token.part && tokens.some((other) => other.part && other.at === token.at);
+    if (own < 0 && joined) continue;
+    if (own < 0 && !/^\d/.test(token.term) && token.term.length > 3) {
+      const close = nearest(index, token.term);
+      unknown.push({ word: token.word, used: close >= 0 ? (index.terms[close] as string) : null });
+      own = close;
+    }
+    if (own >= 0) variants.push({ term: own, weight: 1 });
+    for (const other of expand(token.term)) {
+      const term = findTerm(index, other);
+      if (term >= 0) variants.push({ term, weight: TUNING.synonym });
+    }
+    const best = own >= 0 ? idf(own) : Math.max(2, ...variants.map((variant) => idf(variant.term) * variant.weight));
+    groups.push({ key: token.term, idf: token.part ? best * TUNING.part : best, variants });
+    if (groups.length >= 24) break;
+  }
+  const vector = options.meaning ? embed(options.meaning.table, query.slice(0, 600)) : null;
+  if (groups.length === 0 && !vector) return { hits: [], confident: false, unknown };
+
+  const scores = new Float32Array(index.count);
+  const covered = new Float32Array(index.count);
+  const best = new Float32Array(index.count);
+  const total = groups.reduce((sum, group) => sum + group.idf, 0);
+  for (const group of groups) {
+    const touched: number[] = [];
+    for (const variant of group.variants) {
+      const weight = variant.weight * Math.min(group.idf, idf(variant.term) || group.idf);
+      eachPosting(index, variant.term, (record, strength) => {
+        const value = weight * strength;
+        if (best[record] === 0) touched.push(record);
+        if (value > (best[record] as number)) best[record] = value;
+      });
+    }
+    for (const record of touched) {
+      scores[record] = (scores[record] as number) + (best[record] as number);
+      covered[record] = (covered[record] as number) + Math.min(group.idf, (best[record] as number) * 2.2);
+      best[record] = 0;
+    }
+  }
+
+  const boosts = INTENTS.filter((intent) => intent.words.test(query)).map((intent) => intent.boost);
+  const version = parseVersion(options.version ?? /\bv?(\d{2}(?:\.\d{1,2})?)\b/.exec(query)?.[1] ?? "");
+  const area = options.area ? AREAS.findIndex((entry) => entry.id === options.area) : -1;
+  const today = yearOf(options.today);
+  const candidates: { record: number; score: number; cover: number }[] = [];
+  for (let record = 0; record < index.count; record += 1) {
+    const score = scores[record] as number;
+    if (score <= 0) continue;
+    const cover = (covered[record] as number) / total;
+    // A record that has all of the words beats one that repeats a few of them.
+    candidates.push({ record, score: score * (TUNING.coverFloor + (1 - TUNING.coverFloor) * cover), cover });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+
+  const terms = groups.map((group) => group.variants.map((variant) => variant.term));
+  const hits: Hit[] = [];
+  let checked = 0;
+  for (const candidate of candidates) {
+    if (checked >= RERANK * 6 || hits.length >= RERANK) break;
+    checked += 1;
+    const entry = card(candidate.record);
+    if (options.kinds && !options.kinds.includes(entry.kind)) continue;
+    if (area >= 0 && !entry.areas.includes(options.area as string)) continue;
+    let score = candidate.score * KIND_WEIGHT[entry.kind] * (1 + TUNING.phrase * phrase(index, candidate.record, terms)) * (1 + TUNING.title * titleMatch(index, candidate.record, terms)) * freshness(entry, today);
+    for (const boost of boosts) score *= boost[entry.kind] ?? 1;
+    if (version) score *= versionFit(entry, version);
+    hits.push({ record: candidate.record, card: entry, score, cover: candidate.cover, like: 0 });
+  }
+  // Filters can hide the best words' records deep in the list, so look through all of them.
+  if ((options.kinds || area >= 0) && hits.length < limit) {
+    for (const candidate of candidates.slice(checked)) {
+      const entry = card(candidate.record);
+      if ((options.kinds && !options.kinds.includes(entry.kind)) || (area >= 0 && !entry.areas.includes(options.area as string))) continue;
+      hits.push({ record: candidate.record, card: entry, score: candidate.score * KIND_WEIGHT[entry.kind], cover: candidate.cover, like: 0 });
+      if (hits.length >= RERANK) break;
+    }
+  }
+  if (vector && options.meaning) blend(hits, likeness(options.meaning.vectors, vector), card, options, area);
+  hits.sort((a, b) => b.score - a.score);
+  const top = spread(hits, limit, Boolean(options.kinds && options.kinds.length === 1));
+  const first = top.slice(0, 3);
+  const sure = vector ? Math.max(...first.map((hit) => hit.like)) + Math.max(...first.map((hit) => hit.cover)) / 2 : Math.max(...first.map((hit) => hit.cover)) * 1.6;
+  return { hits: top, confident: sure >= SURE, unknown };
+}
+
+/** Set on the practice questions: every off-topic one stays below, and nearly every useful answer is above. */
+const SURE = 0.8;
+const NEAREST = 60;
+
+/** Adds the records closest in meaning, and mixes both scores: mostly the words, partly the meaning. */
+function blend(hits: Hit[], like: Float32Array, card: (record: number) => Card, options: SearchOptions, area: number): void {
+  const strongest = Math.max(1e-6, ...hits.map((hit) => hit.score));
+  const near = nearestRecords(like, NEAREST, (record) => {
+    if (!options.kinds && area < 0) return true;
+    const entry = card(record);
+    return (!options.kinds || options.kinds.includes(entry.kind)) && (area < 0 || entry.areas.includes(options.area as string));
+  });
+  if (near.length === 0) return;
+  const high = like[near[0] as number] as number;
+  const low = (like[near.at(-1) as number] as number) - 0.05;
+  const known = new Set(hits.map((hit) => hit.record));
+  for (const record of near) if (!known.has(record)) hits.push({ record, card: card(record), score: 0, cover: 0, like: 0 });
+  for (const hit of hits) hit.like = like[hit.record] as number;
+  for (const hit of hits) hit.score = (1 - TUNING.meaning) * (hit.score / strongest) + TUNING.meaning * Math.max(0, (hit.like - low) / (high - low)) * KIND_WEIGHT[hit.card.kind];
+}
+
+/** The records with the highest likeness, best first. */
+function nearestRecords(like: Float32Array, count: number, allowed: (record: number) => boolean): number[] {
+  const best: number[] = [];
+  let floor = -1;
+  for (let record = 0; record < like.length; record += 1) {
+    const value = like[record] as number;
+    if ((best.length >= count && value <= floor) || !allowed(record)) continue;
+    let at = best.length;
+    while (at > 0 && (like[best[at - 1] as number] as number) < value) at -= 1;
+    best.splice(at, 0, record);
+    if (best.length > count) best.pop();
+    floor = like[best.at(-1) as number] as number;
+  }
+  return best;
+}
+
+/** Share of the title that the question names, 0 to 1. A question that says the whole title wants that record. */
+function titleMatch(index: SearchIndex, record: number, groups: readonly number[][]): number {
+  const size = index.titleWords[record] ?? 0;
+  if (size === 0) return 0;
+  const from = index.wordOffsets[record] ?? 0;
+  let matched = 0;
+  for (let i = from; i < from + size; i += 1) if (groups.some((group) => group.includes(index.words[i] as number))) matched += 1;
+  return (matched / size) ** 2;
+}
+
+/** Years as a number: "2026-07" is 2026.5. */
+function yearOf(date: string | undefined): number | null {
+  const [year, month] = (date ?? "").split("-").map(Number);
+  return year ? year + ((month || 1) - 1) / 12 : null;
+}
+
+/** Old bug reports and release notes rarely answer today's question. */
+function freshness(card: Card, today: number | null): number {
+  if (card.kind !== "issue" && card.kind !== "release" && !card.id.startsWith("shared-recipe/")) return 1;
+  if (card.facts.state === "open") return 1.05;
+  if (today === null) return 1;
+  const age = today - (yearOf(card.facts.date) ?? today - 6);
+  return Math.max(0.55, 1.03 - 0.06 * Math.max(0, age - 0.5));
+}
+
+/** How closely the question's words sit together in the record, 0 to 1. */
+function phrase(index: SearchIndex, record: number, groups: readonly number[][]): number {
+  if (groups.length < 2) return 0;
+  const from = index.wordOffsets[record] ?? 0;
+  const to = index.wordOffsets[record + 1] ?? 0;
+  let pairs = 0;
+  for (let g = 0; g + 1 < groups.length; g += 1) {
+    const left = groups[g] as number[];
+    const right = groups[g + 1] as number[];
+    let found = 0;
+    for (let i = from; i < to && found < 1; i += 1) {
+      if (!left.includes(index.words[i] as number)) continue;
+      for (let j = Math.max(from, i - 2); j <= Math.min(to - 1, i + 3); j += 1) {
+        if (j !== i && right.includes(index.words[j] as number)) found = Math.max(found, j === i + 1 ? 1 : 0.6);
+      }
+    }
+    pairs += found;
+  }
+  return pairs / (groups.length - 1);
+}
+
+function versionFit(card: Card, version: Version): number {
+  const { facts } = card;
+  const covers = (list: readonly string[] | undefined) => (list ?? []).some((text) => {
+    const parsed = parseVersion(text);
+    return parsed !== null && (versionCovers(version, parsed) || versionCovers(parsed, version));
+  });
+  if (card.kind === "issue" || card.kind === "release") return covers(facts.reported) || covers(facts.fixed) || covers(facts.version ? [facts.version] : []) ? 1.5 : 0.8;
+  return facts.rock?.length ? (covers(facts.rock) ? 1.05 : 0.92) : 1;
+}
+
+/** Keeps one guide or one kind from filling the whole answer. */
+function spread(hits: readonly Hit[], limit: number, single: boolean): Hit[] {
+  const chosen: Hit[] = [];
+  const kinds = new Map<Kind, number>();
+  const families = new Map<string, number>();
+  const rest: Hit[] = [];
+  for (const hit of hits) {
+    if (chosen.length >= limit) break;
+    const family = hit.card.kind === "guide" ? hit.card.id.split("/").slice(0, 3).join("/") : (hit.card.id.split(".")[0] ?? hit.card.id);
+    const sameKind = kinds.get(hit.card.kind) ?? 0;
+    const sameFamily = families.get(family) ?? 0;
+    if (!single && (sameKind >= Math.ceil(limit * 0.55) || sameFamily >= 2)) {
+      rest.push(hit);
+      continue;
+    }
+    kinds.set(hit.card.kind, sameKind + 1);
+    families.set(family, sameFamily + 1);
+    chosen.push(hit);
+  }
+  return [...chosen, ...rest.slice(0, limit - chosen.length)].sort((a, b) => b.score - a.score);
+}
+
+/** The most common indexed word within one or two typing mistakes, or -1. */
+export function nearest(index: SearchIndex, term: string): number {
+  const allowed = term.length > 7 ? 2 : 1;
+  let best = -1;
+  let bestDistance = allowed + 1;
+  let bestCount = 0;
+  for (let i = 0; i < index.terms.length; i += 1) {
+    const other = index.terms[i] as string;
+    if (Math.abs(other.length - term.length) > allowed || other.length < 3) continue;
+    if (other[0] !== term[0] && other[1] !== term[1]) continue;
+    const count = index.frequency[i] ?? 0;
+    if (count < 3) continue;
+    const distance = editDistance(term, other, Math.min(allowed, bestDistance));
+    if (distance < bestDistance || (distance === bestDistance && count > bestCount)) {
+      best = i;
+      bestDistance = distance;
+      bestCount = count;
+    }
+  }
+  return bestDistance <= allowed ? best : -1;
+}
+
+/** Edits between two words, counting a swap of neighbours as one. Stops above `most`. */
+export function editDistance(a: string, b: string, most: number): number {
+  if (Math.abs(a.length - b.length) > most) return most + 1;
+  let before: number[] = [];
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const row = [i];
+    let smallest = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let value = Math.min((previous[j] as number) + 1, (row[j - 1] as number) + 1, (previous[j - 1] as number) + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) value = Math.min(value, (before[j - 2] as number) + 1);
+      row.push(value);
+      smallest = Math.min(smallest, value);
+    }
+    if (smallest > most) return most + 1;
+    before = previous;
+    previous = row;
+  }
+  return previous[b.length] as number;
+}
