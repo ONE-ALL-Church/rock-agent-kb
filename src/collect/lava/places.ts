@@ -251,7 +251,7 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
       MERGE_NAME.test(name) ||
       copies.some((copy) => copy.from === name && MERGE_NAME.test(copy.into)) ||
       new RegExp(`\\b${name}\\s*=[^=;]*(?:CommonMergeFields|GetMergeFields)\\s*\\(`).test(body) ||
-      new RegExp(`(?:ResolveMergeFields|RenderTemplate)\\s*\\([^;]*\\b${name}\\b`).test(body);
+      new RegExp(`(?:ResolveMergeFields|RenderTemplate|NewRenderContext)\\s*\\([^;]*\\b${name}\\b`).test(body);
 
     // var mergeFields = ...;   (common fields, another method, or a dictionary with contents)
     for (const match of body.matchAll(/\b(\w+)\s*=\s*(?!=)([^;]*)/g)) {
@@ -263,6 +263,8 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
       if (COMMON_CALL.test(value)) entry.base = /RequestContext|requestContext/.test(value) ? "request" : "page";
       else if (/\bGetMergeFields\s*\(\s*(?:\w+\.)?action\b/i.test(value)) entry.base = "workflow";
       for (const call of value.matchAll(/(?<![.\w])(?:this\.|base\.)?(\w+)\s*\(/g)) entry.calls.push(call[1] ?? "");
+      // Another class fills it, and its code is not followed.
+      if (/^\s*[A-Z]\w+\s*\.\s*\w+\s*\(/.test(value) && !COMMON_CALL.test(value)) entry.more = true;
       entry.fields.push(...initializer(at, at + value.length, method));
     }
     // return new Dictionary<string, object> { ... };   (the caller gives it a name)
@@ -524,6 +526,15 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
       templates.push({ name: consumer.name, base: all.base, fields: distinct(all.fields), ...(all.more ? { more: true } : {}), line: lineAt(text, consumer.at) });
       used.add(`${method.name}@${method.start}`);
       for (const call of filled.calls) for (const inner of methods.filter((entry) => entry.name === call)) used.add(`${inner.name}@${inner.start}`);
+    }
+  }
+  // template.ResolveMergeFields( new Dictionary<string, object> { ... } )
+  for (const method of methods) {
+    for (const match of mask.slice(method.start, method.end).matchAll(/\.\s*(?:ResolveMergeFields|RenderLava)\s*\(\s*(?=new\s+(?:LavaDataDictionary|(?:System\.Collections\.Generic\.)?Dictionary\s*<\s*string\s*,\s*(?:object|dynamic)\s*>))/g)) {
+      const at = method.start + match.index;
+      const open = mask.indexOf("(", at);
+      const fields = initializer(open + 1, closing(mask, open), method);
+      if (fields.length > 0) templates.push({ name: templateName(text, mask, method, at, settings), base: null, fields, line: lineAt(text, at) });
     }
   }
   for (const method of methods) {

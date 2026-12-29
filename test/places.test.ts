@@ -60,3 +60,17 @@ test("copied dictionaries keep their fields", () => {
     var mergeFields = new Dictionary<string, object>( commonMergeFields );
     foreach ( var pair in parameters ) { mergeFields.Add( pair.Key, pair.Value ); }`), { Page: "number", ParentIds: "text" });
 });
+
+test("fields are found when they are handed over inline, returned by a method, or named in a base class", () => {
+  const place = (text: string, more: { path: string; text: string }[] = []) => {
+    const [found] = findPlaces([...MODELS, ...more, { path: "RockWeb/Blocks/Groups/GroupThings.ascx.cs", text: `namespace X { public partial class GroupThings : RockBlock { ${text} } }` }]).filter((entry) => entry.file.endsWith("GroupThings.ascx.cs"));
+    return found?.templates.flatMap((template) => template.fields.map((field) => `${field.key}:${field.type}`));
+  };
+  assert.deepEqual(place(`private void Show( Group group ) { var html = group.CardLavaTemplate.ResolveMergeFields( new Dictionary<string, object> { { "Group", group }, { "IsComplete", true } } ); }`), ["Group:Group", "IsComplete:true/false"]);
+  assert.deepEqual(place(`private Dictionary<string, object> BuildFields( Group group ) { return new Dictionary<string, object> { { "Group", group } }; }
+    private void Show( Group group ) { var mergeFields = BuildFields( group ); lOut.Text = template.ResolveMergeFields( mergeFields ); }`), ["Group:Group"]);
+  // A method that returns two values is a method too.
+  assert.deepEqual(place(`private (string Header, string Footer) Both( string header, Group group ) { var mergeFields = LavaHelper.GetCommonMergeFields( RockPage ); mergeFields.Add( "Group", group ); return (header.ResolveMergeFields( mergeFields ), null); }`), ["Group:Group"]);
+  const base = { path: "Rock/CheckIn/CheckInBlock.cs", text: `namespace Rock.CheckIn { public abstract class CheckInBlock { protected static class LavaMergeFieldName { public const string Family = "Family"; } } }` };
+  assert.deepEqual(place(`private string Title( Group family ) { var mergeFields = new Dictionary<string, object> { { LavaMergeFieldName.Family, family } }; return header.ResolveMergeFields( mergeFields ); }`, [base]), ["Family:Group"]);
+});

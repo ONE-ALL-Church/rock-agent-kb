@@ -15,7 +15,7 @@ type Limiter = { limit(options: { key: string }): Promise<{ success: boolean }> 
 
 const TABLE = "CREATE TABLE IF NOT EXISTS reader_reports (id TEXT PRIMARY KEY, created TEXT NOT NULL, problem TEXT NOT NULL, record TEXT NOT NULL, message TEXT NOT NULL, build TEXT NOT NULL)";
 /** Nobody can fill the database, not even from many addresses. */
-const MOST_REPORTS_A_DAY = 200;
+const MOST_REPORTS_A_DAY = 500;
 
 export async function saveFeedback(env: Env, caller: string, row: { problem: string; message: string; record: string }, build: string): Promise<"saved" | "too many" | "full" | "off"> {
   if (!env.DB) return "off";

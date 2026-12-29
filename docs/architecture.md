@@ -46,7 +46,7 @@ Nothing else. Logs keep errors only, without the question.
 
 ## Limits
 
-One address can make 300 requests and send 10 reports a minute. The service keeps at most 200 reports a day. A request can have 256 KB, a Lava template 60,000 characters, and one MCP message 10 calls, each of which counts. A search reads only files of its own build.
+One address can make 300 requests and send 5 reports a minute. The service keeps at most 500 reports a day. A request can have 256 KB, a Lava template 60,000 characters, and one MCP message 10 calls, each of which counts. A search reads only files of its own build.
 
 ## Decisions
 

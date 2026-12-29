@@ -172,7 +172,7 @@ test("MCP: feedback is stored, but not with personal details", { skip }, async (
   // Nor can it hide an address from the check.
   assert.equal((await call("kb_feedback", { problem: "wrong", message: "Write to jane.doe@real\u00adchurch.org about this." })).isError, true);
   // Nobody can fill the database.
-  reportsToday = 200;
+  reportsToday = 500;
   assert.match(said(await call("kb_feedback", { problem: "wrong", message: "One report too many." })), /cannot be stored right now\. Open an issue/);
   reportsToday = 0;
   assert.equal(saved.length, 2);
