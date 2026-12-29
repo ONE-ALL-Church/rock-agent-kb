@@ -2,7 +2,7 @@
 import { KINDS, TRUST, type Kind } from "../core/record.ts";
 import { bestPassage } from "../core/passage.ts";
 import type { Card } from "../core/search.ts";
-import type { SearchOptions } from "../core/search.ts";
+import { sharedWords, type SearchOptions } from "../core/search.ts";
 import type { Store } from "./store.ts";
 import { upgradeAdvice } from "./upgrade.ts";
 
@@ -39,7 +39,12 @@ export async function answerSearch(store: Store, query: string, options: SearchO
   const wanted = options.state?.toLowerCase();
   const hits = (wanted ? result.hits.filter((hit) => hit.card.facts.state?.toLowerCase().includes(wanted)) : result.hits).slice(0, limit);
   if (hits.length === 0) return { text: `${NOTHING} ${advice(question)}`, found: 0, confident: false, cards: [] };
-  const passages = await Promise.all(hits.map(async (hit) => bestPassage(newInText(hit.card, await store.text(hit.record)), question || hit.card.title, 300).text));
+  const passages = await Promise.all(hits.map(async (hit) => {
+    const passage = bestPassage(newInText(hit.card, await store.text(hit.record)), question || hit.card.title, 300).text;
+    // The record of an official page is only a link. Say which words of the question are on the page.
+    const words = hit.card.kind === "page" && question ? sharedWords(store.index, hit.record, question) : [];
+    return words.length > 0 ? `${passage}. The page mentions: ${words.slice(0, 8).join(", ")}.` : passage;
+  }));
   const spelling = result.unknown.filter((entry) => entry.used).map((entry) => `"${entry.word}" as "${entry.used}"`);
   const upgrade = question && !options.kinds ? await upgradeAdvice(store, question) : null;
   const absent = result.absent.slice(0, 3).map((word) => `"${word}"`).join(" or ");

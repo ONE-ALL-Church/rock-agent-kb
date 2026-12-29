@@ -89,6 +89,13 @@ export async function answerUpgrade(store: Store, from: string, to: string, area
   section("Improved", take((change) => change.type === "improved", Math.round(LIMITS.improved * scale)));
   section("Fixed", take((change) => change.type === "fixed", Math.round(LIMITS.fixed * scale)));
 
+  // What the server needs. Rock keeps it on one page, and this fact follows it.
+  const requirements = area ? -1 : store.find("fact/hosting-infrastructure/rock-technical-requirements");
+  if (requirements >= 0) {
+    const lines = (await store.text(requirements)).split("\n").filter((row) => /^- \*\*(?:Server|Database)\*\*/.test(row));
+    if (lines.length > 0) sections.unshift(`## Server requirements today\n\n${lines.join("\n")}\n- The whole list: https://community.rockrms.com/rock-technical-requirements`);
+  }
+
   // Bugs that the target still has.
   const open: string[] = [];
   const later: { text: string; date: string }[] = [];

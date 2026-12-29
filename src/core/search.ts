@@ -44,7 +44,7 @@ export type SearchResult = {
 };
 
 /** Settings found on practice questions (see eval/README.md). */
-export const TUNING = { meaning: 0.35, synonym: 0.5, part: 0.6, coverFloor: 0.35, phrase: 0.35, title: 0.4, incidental: 0.55, topicalRate: 4, property: 0.6, unknown: 1.2 };
+export const TUNING = { meaning: 0.35, synonym: 0.5, part: 0.6, coverFloor: 0.35, phrase: 0.35, title: 0.4, incidental: 0.55, topicalRate: 4, property: 0.6, trouble: 1.3, steps: 1.3, unknown: 1.2 };
 
 /** How much each kind counts before the question is considered. */
 export const KIND_WEIGHT: Record<Kind, number> = { guide: 1.2, fact: 1.08, lesson: 1.05, recipe: 0.86, lava: 0.95, model: 0.85, issue: 0.8, idea: 0.65, release: 0.78, page: 1 };
@@ -63,6 +63,10 @@ const INTENTS: readonly { words: RegExp; boost: Partial<Record<Kind, number>> }[
 
 /** "registration template" asks for the subject, not for one of the 5,000 properties that repeat its name. */
 const namesSubject = (query: string): boolean => query.trim().split(/\s+/).length <= 3 && !/\b(?:propert(?:y|ies)|columns?|tables?|sql|joins?|database|schema|enum)\b/i.test(query) && !/[a-z][A-Z]|\w\.[A-Z]|\w_\w/.test(query);
+
+/** "The label does not print" wants the troubleshooting part of a guide; "how do I set up" wants its step list. */
+const SYMPTOM = /\b(?:not|doesnt|isnt|arent|wont|cant|didnt|never|stopped|stuck|fail\w*|errors?|broken|blank|missing|wrong|slow\w*|times? out|timeout|nothing|disappear\w*|duplicated?|twice|crash\w*|spinner|empty|grey|off)\b|n't\b/i;
+const HOW_TO = /\b(?:how (?:do|can|to|should|would)|set ?up|setup|steps|configure|enable|build|create|need|want|way to)\b/i;
 
 const RERANK = 80;
 /** A word in no more records than this may be a typing mistake that somebody else made too. */
@@ -142,6 +146,8 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
   const version = parseVersion(options.version ?? /\bv?(\d{2}(?:\.\d{1,2})?)\b/.exec(query)?.[1] ?? "");
   const area = options.area ? AREAS.findIndex((entry) => entry.id === options.area) : -1;
   const today = yearOf(options.today);
+  const symptom = SYMPTOM.test(query);
+  const howTo = HOW_TO.test(query);
   const propertyWeight = namesSubject(query) ? TUNING.property : 1;
   const candidates: { record: number; score: number; cover: number }[] = [];
   for (let record = 0; record < index.count; record += 1) {
@@ -166,6 +172,7 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
     for (const boost of boosts) score *= boost[entry.kind] ?? 1;
     if (version) score *= versionFit(entry, version);
     if (entry.facts.type === "property") score *= propertyWeight;
+    if (entry.kind === "guide") score *= symptom && entry.id.includes("/troubleshooting-") ? TUNING.trouble : howTo && entry.id.includes("/agent-task-recipes/") ? TUNING.steps : 1;
     hits.push({ record: candidate.record, card: entry, score, cover: candidate.cover, like: 0 });
   }
   // Filters can hide the best words' records deep in the list, so look through all of them.
@@ -202,6 +209,13 @@ function hasTerm(index: SearchIndex, record: number, term: number): boolean {
 }
 
 const NEAREST = 60;
+
+/** The words of a question that a record has, as they were written. */
+export function sharedWords(index: SearchIndex, record: number, query: string): string[] {
+  const written = query.toLowerCase();
+  const found = tokenize(query).filter((token) => !token.part && token.word.length > 2 && written.includes(token.word) && hasTerm(index, record, findTerm(index, token.term)));
+  return [...new Set(found.map((token) => token.word))];
+}
 
 /** Adds the records closest in meaning, and mixes both scores: mostly the words, partly the meaning. */
 function blend(hits: Hit[], like: Float32Array, card: (record: number) => Card, options: SearchOptions, area: number): void {

@@ -60,7 +60,7 @@ async function collectMobile(): Promise<ReleaseRow[]> {
   return versions.map((release) => toRow("mobile", String(release.version), String(release.display ?? release.version), release));
 }
 
-function toRow(product: "core" | "mobile", raw: string, display: string, release: RawRelease): ReleaseRow {
+export function toRow(product: "core" | "mobile", raw: string, display: string, release: RawRelease): ReleaseRow {
   const version = product === "core" ? normalizeVersion(raw) : display.trim();
   if (!version || !/^\d[\w. -]{0,30}$/.test(version)) throw new SourceError(`"${raw.slice(0, 20)}" is not a ${product} version`);
   const seen = new Set<string>();

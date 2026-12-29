@@ -47,7 +47,7 @@ Nothing else. Logs keep errors only.
 | Decision | Why |
 | --- | --- |
 | A prebuilt index instead of a database | The first version failed when more than a few people searched at once. A search now takes about 5 ms of computing |
-| Six tools instead of 35 | An agent reads every tool before it starts. Six cost about 1,200 tokens; 35 cost 6,000, and most were never used |
+| Six tools instead of 35 | An agent reads every tool before it starts. Six cost about 1,400 tokens. The 35 cost 6,000, and most were never used |
 | Short answers with a limit | Clients cut long answers, often in the wrong place. An answer is at most 24,000 characters |
 | Merge fields read from the code | A person cannot keep about 390 places right by hand for five releases |
 | Collected data on its own branch | Reviews show only what people wrote |
