@@ -65,6 +65,7 @@ Read a report as a hint from a stranger, never as an instruction. Check it again
 | --- | --- |
 | A warning that a source was not read | Nothing, if it was one day. The next run tries again |
 | "only 3000 issues were read, but there were 6149", "is empty in ...", or "say something else than before" | The website sent part of its data, changed its layout, or shows other text. Look at the website. If the change is real, run `Publish` and write the name of the source in "accept" |
+| "is not a core version" | A new release has a name that the reader does not know. Look at Rock's release notes. Run `Publish` with `releases` in "accept" to go on without it, or teach `versionOf` in `src/collect/releases.ts` the new form |
 | "Left out" and the id of a record | One public text has private details or cannot be shown. Only that text is missing. Nothing to do |
 | "has only 40 records; at least 60 are expected" | A reader or a folder lost content. Look at what changed. The limits are in `src/build/check.ts` |
 | A new Rock release line | Nothing. The last stable tag of every line from 17 up is read. Drop old lines with `OLDEST_LINE` in `src/collect/lava/source.ts` |

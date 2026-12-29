@@ -3,7 +3,7 @@
 const SAMPLE_DOMAINS = "(?:[\\w-]+\\.)*(?:example|rocksolidchurch|rocksolidchurchdemo|(?:my|your)-?(?:church|domain|site|website|server|company|organization|org|app|email)|domain|email|sample|test|organization|company)\\.[a-z]{2,10}|church\\.(?:org|com|church)|safety\\.netz";
 
 const PATTERNS: readonly [string, RegExp][] = [
-  ["an email address", new RegExp(`(?<![\\w@/.])[\\w.+-]{1,64}@(?!(?:${SAMPLE_DOMAINS})\\b)[\\w-]{1,63}(?:\\.[\\w-]{1,63}){0,4}\\.[a-z]{2,18}\\b(?!\\()`, "i")],
+  ["an email address", new RegExp(`(?<![\\w@/.])[\\w.+-]{1,64}@(?!(?:${SAMPLE_DOMAINS})(?![\\w-]|\\.\\w))[\\w-]{1,63}(?:\\.[\\w-]{1,63}){0,4}\\.[a-z]{2,18}\\b(?!\\()`, "i")],
   // 555 numbers are samples.
   ["a phone number", /(?<![\d.\-/#=\w])(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)[ .-]?|[2-9]\d{2}[ .-])(?!555)[2-9]\d{2}[ .-]\d{4}(?![\d-])/],
   ["a phone number", /\b(?:phone|call|text|sms|cell|mobile|tel|fax|whatsapp)\b[^\n\d]{0,20}\+?1?[2-9]\d{2}(?!555)[2-9]\d{6}\b/i],

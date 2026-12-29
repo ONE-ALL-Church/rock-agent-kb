@@ -35,15 +35,16 @@ const HEADERS = { "x-helix-csrf-protection": "true" };
 type RawNote = { type?: unknown; category?: unknown; html?: unknown; issues?: unknown };
 type RawRelease = { version?: unknown; display?: unknown; releaseDate?: unknown; status?: unknown; isProduction?: unknown; minimumRock?: unknown; total?: unknown; notes?: RawNote[] };
 
-export async function collectReleases(): Promise<ReleaseRow[]> {
-  const [core, mobile] = await Promise.all([collectCore(), collectMobile()]);
+/** `accepted` means that a person has seen that a new release has no readable version, and goes on without it. */
+export async function collectReleases(accepted = false): Promise<ReleaseRow[]> {
+  const [core, mobile] = await Promise.all([collectCore(accepted), collectMobile(accepted)]);
   return [...core, ...mobile];
 }
 
-async function collectCore(): Promise<ReleaseRow[]> {
+async function collectCore(accepted: boolean): Promise<ReleaseRow[]> {
   const app = `${API}/release-notes-forge-test`;
   const overview = await fetchJson<{ versions?: RawRelease[] }>(`${app}/overview`, { headers: HEADERS });
-  const versions = readable(overview.versions ?? [], (release) => String(release.version), "core");
+  const versions = readable(overview.versions ?? [], (release) => String(release.version), "core", accepted);
   if (versions.length < 50) throw new SourceError(`The release list has only ${versions.length} versions`);
   return mapLimit(versions, 4, async (summary) => {
     const version = String(summary.version);
@@ -56,9 +57,9 @@ async function collectCore(): Promise<ReleaseRow[]> {
   });
 }
 
-async function collectMobile(): Promise<ReleaseRow[]> {
+async function collectMobile(accepted: boolean): Promise<ReleaseRow[]> {
   const reply = await fetchJson<{ versions?: RawRelease[] }>(`${API}/mobile-release-notes/releases`, { headers: HEADERS });
-  const versions = readable(reply.versions ?? [], (release) => String(release.display ?? release.version), "mobile");
+  const versions = readable(reply.versions ?? [], (release) => String(release.display ?? release.version), "mobile", accepted);
   if (versions.length < 10) throw new SourceError(`The mobile release list has only ${versions.length} versions`);
   return versions.map((release) => toRow("mobile", String(release.version), String(release.display ?? release.version), release));
 }
@@ -72,11 +73,11 @@ const versionOf = (product: "core" | "mobile", text: string): string | null => {
  * Leaves out an old entry whose name is not a version, and says so. The newest
  * releases must be readable: without them, the answers would be out of date.
  */
-function readable(releases: readonly RawRelease[], name: (release: RawRelease) => string, product: "core" | "mobile"): RawRelease[] {
+function readable(releases: readonly RawRelease[], name: (release: RawRelease) => string, product: "core" | "mobile", accepted: boolean): RawRelease[] {
   return releases.filter((release, place) => {
     if (versionOf(product, name(release))) return true;
     const problem = `"${name(release).slice(0, 30)}" is not a ${product} version`;
-    if (place < 10) throw new SourceError(problem);
+    if (place < 10 && !accepted) throw new SourceError(problem);
     console.log(`${process.env.GITHUB_ACTIONS ? "::warning title=A release was left out::" : "Left out: "}${problem}`);
     return false;
   });

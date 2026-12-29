@@ -28,7 +28,7 @@ type Found = { sets: Record<string, readonly Row[]>; saved?: () => Promise<void>
 const SOURCES: Record<string, () => Promise<Found>> = {
   issues: async () => ({ sets: { issues: await collectIssues(process.env.GITHUB_TOKEN ?? "") } }),
   ideas: async () => ({ sets: { ideas: await collectIdeas() } }),
-  releases: async () => ({ sets: { releases: await collectReleases() } }),
+  releases: async () => ({ sets: { releases: await collectReleases(ACCEPTED.includes("releases")) } }),
   pages: async () => ({ sets: { pages: await collectPages(readRows<PageRow>(join(DATA, "pages.jsonl"))) } }),
   recipes: async () => ({ sets: { recipes: await collectSharedRecipes(readRows<SharedRecipeRow>(join(DATA, "recipes.jsonl"))) } }),
   source: async () => {

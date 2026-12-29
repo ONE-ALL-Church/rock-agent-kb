@@ -27,7 +27,7 @@ export function upgradePair(question: string): { from: string; to: string } | nu
   if (!/\b(?:upgrad\w*|updat\w+|jump\w*|mov(?:e|ing)|chang\w+|differen\w+|new|break\w*|risks?|skip\w*|go(?:ing)?)\b/i.test(question)) return null;
   // "Raise the fee from 15.00 to 20.00" and "from 10 to 12 years" are not about Rock versions.
   const named = /\bupgrad|\bv\d{2}\b|\b(?:rock|versions?|releases?) v?\d{2}\b/i.test(question);
-  if (!named && (!/\b\d{2}\.\d/.test(question) || /[$€£%]|\b\d{2}\.\d0\b|\b(?:fees?|prices?|costs?|dollars?|amounts?|minutes?|hours?|seconds?|years?|percent|[ap]\.?m\.?)\b/i.test(question))) return null;
+  if (!named && (!/\b\d{2}\.\d/.test(question) || /[$€£%]|\b\d{2}\.(?:00|[2-9]\d)\b|\b(?:fees?|prices?|costs?|dollars?|amounts?|minutes?|hours?|seconds?|years?|percent|[ap]\.?m\.?)\b/i.test(question))) return null;
   const version = "v?(\\d{2}(?:\\.(?:\\d|[1-9]\\d))?)(?:\\.x)?\\b(?!\\.?\\d)";
   for (const pattern of [`\\bfrom (?:rock )?(?:version )?${version}.{0,40}?\\bto (?:rock )?(?:version )?${version}`, `\\bbetween (?:rock )?(?:version )?${version} and (?:version )?${version}`, `\\b(?:on|running|have|at|still) (?:rock )?(?:version )?${version}.{0,90}?\\b(?:to|for) (?:rock )?(?:version )?${version}`]) {
     const match = new RegExp(pattern, "is").exec(question);

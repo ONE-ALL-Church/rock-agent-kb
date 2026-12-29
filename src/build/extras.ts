@@ -75,7 +75,7 @@ export function changeList(data: Collected): ChangeList {
   const all = new Set(data.lava.flatMap((row) => row.versions));
   const places = data.lava.filter((row) => row.versions.length < all.size).map((row) => {
     const others = data.lava.filter((other) => other !== row && other.kind === row.kind);
-    const next = [...others.filter((other) => row.guid && other.guid === row.guid), ...others.filter((other) => other.title.toLowerCase() === row.title.toLowerCase())].map((other) => other.id);
+    const next = [...others.filter((other) => other.guids?.some((guid) => row.guids?.includes(guid))), ...others.filter((other) => other.title.toLowerCase() === row.title.toLowerCase())].map((other) => other.id);
     return { id: row.id, name: row.title, areas: row.areas, in: row.versions, plain: row.plain ?? [], old: row.old ?? [], next: [...new Set(next)] };
   });
   const differences = [

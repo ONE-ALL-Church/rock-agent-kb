@@ -526,19 +526,28 @@ function blankRaw(template: string): string {
   return out.join("");
 }
 
+/** A quoted text with an end mark in it is short, such as a line of JSON. */
+const LONGEST_TEXT = 2000;
+
 /** Where a tag or an output ends: the first end mark that is not inside a quoted text, such as `'{"a":{"b":1}}'`. */
-function endOf(text: string, from: number, closer: string): number {
+function endOf(text: string, from: number, closer: string, never: Set<string>): number {
   const quotes = /['"]/g;
   let end = text.indexOf(closer, from);
   quotes.lastIndex = from;
   while (end >= 0) {
     const quote = quotes.exec(text);
     if (!quote || quote.index > end) return end;
-    const close = closingQuote(text, quote.index);
-    // A quote that is not closed here is a mistake, and the rest of the template is not part of it.
-    if (close < 0 || (close > end && /\{[{%[]/.test(text.slice(end, close)))) return end;
+    const close = never.has(quote[0]) ? -1 : closingQuote(text, quote.index);
+    if (close < 0) {
+      never.add(quote[0]);
+      return end;
+    }
     quotes.lastIndex = close + 1;
-    if (close > end) end = text.indexOf(closer, close + 1);
+    if (close < end) continue;
+    // A text can hold an end mark. But when a new line or another tag comes first, somebody forgot to close the quote.
+    const next = text.indexOf(closer, close + 1);
+    if (next < 0 || next - end > LONGEST_TEXT || /\n|\{[{%[]/.test(text.slice(end, next))) return end;
+    end = next;
   }
   return end;
 }
@@ -549,11 +558,13 @@ function tokenize(text: string): { tokens: Token[]; leftover: number[] } {
   const tokens: Token[] = [];
   const leftover: number[] = [];
   const missing = new Set<string>();
+  /** Kinds of quotes that no later quote closes. Without this note, a hostile template is searched to its end again and again. */
+  const never = new Set<string>();
   const opener = /\{[{%[]/g;
   for (let match = opener.exec(text); match; match = opener.exec(text)) {
     const at = match.index;
     const [closer, kind] = CLOSERS[match[0]] as [string, Token["kind"]];
-    const close = missing.has(closer) ? -1 : endOf(text, at + 2, closer);
+    const close = missing.has(closer) ? -1 : endOf(text, at + 2, closer, never);
     if (close < 0) {
       missing.add(closer);
       // "{[" can also start a list in a script.

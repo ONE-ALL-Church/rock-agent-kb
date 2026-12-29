@@ -46,7 +46,12 @@ const CHECKS: Record<string, () => Promise<void>> = {
   "MCP lists six tools": async () => must((await mcp("tools/list", {})).tools?.length === 6, "the tool list is wrong"),
   "MCP for ChatGPT lists two tools": async () => must((await mcp("tools/list", {}, "/mcp/chatgpt")).tools?.length === 2, "the tool list is wrong"),
   "finds a guide": async () => has(await tool("kb_search", { query: "How do I write my own Lava shortcode?" }), /shortcode/i),
-  "finds a bug by its number": async () => has(await tool("kb_fetch", { ids: ["issue 6919"] }), /id: issue\/6919/),
+  // No single issue is named here, because its author can change or remove it.
+  "finds a bug and reads it": async () => {
+    const id = /id: (issue\/\d+)/.exec(await tool("kb_search", { query: "check-in label", kinds: ["issue"] }))?.[1];
+    must(id, "the search found no issue");
+    has(await tool("kb_fetch", { ids: [id.replace("/", " ")] }), new RegExp(`id: ${id} `));
+  },
   "knows the data model": async () => has(await tool("kb_fetch", { ids: ["Group.Members"] }), /GroupMember/),
   // Only reviewed kinds, so that nobody can break this check with the title of an issue.
   "is not sure about cooking": async () => has(await tool("kb_search", { query: "best sourdough starter recipe", kinds: ["guide", "fact"] }), /^No clear answer/),
@@ -61,11 +66,21 @@ const CHECKS: Record<string, () => Promise<void>> = {
   "serves the download": async () => must((await get("/download/rock-kb.jsonl.gz", "*/*")).status === 200, "the download is missing"),
 };
 
+/** A new deployment takes a moment to reach every place. */
+async function waitFor(version: string): Promise<void> {
+  for (let i = 0; i < 20; i += 1) {
+    const live = await get("/status").then(({ text }) => (JSON.parse(text) as { version?: string }).version, () => undefined);
+    if (live === version) return;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+}
+if (expected) await waitFor(expected);
+
 let failures = 0;
 for (const [name, check] of Object.entries(CHECKS)) {
   const started = performance.now();
   let problem = "";
-  // One retry, because a new deployment takes a moment to reach every place.
+  // One retry, because a network can fail once.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await check();

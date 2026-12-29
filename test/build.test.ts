@@ -31,7 +31,7 @@ test("a good record passes, and a broken one says why", () => {
 test("private details stop the build, and the message does not repeat them", () => {
   const long = "abcdefghijklmnopqrstuvwxyz0123456789";
   const secrets = [
-    "Write to jane.doe@realchurch.org", "Write to jane@realchurch.church", "Write to jane@mail.realchurch.co.uk", "Write to jane.doe@mygracechurch.org", "Write to jane@testimonychurch.org", `Authorization: Bearer ${long}`, `SK${"0123456789abcdef".repeat(2)}`, "Call (909) 234-7788", "Call 909-234-7788", "+1 909 234 7788", "My cell is 9092347788", `ghp_${long}`, `github_pat_${long}`,
+    "Write to jane.doe@realchurch.org", "Write to jane@realchurch.church", "Write to jane@mail.realchurch.co.uk", "Write to jane.doe@mygracechurch.org", "Write to jane@testimonychurch.org", "Write to jane.doe@email.hope.org", "Write to jane@church.com.au", `Authorization: Bearer ${long}`, `SK${"0123456789abcdef".repeat(2)}`, "Call (909) 234-7788", "Call 909-234-7788", "+1 909 234 7788", "My cell is 9092347788", `ghp_${long}`, `github_pat_${long}`,
     `sk_live_${long}`, `xoxb-1234567890-${long}`, `AIza${long}`, `SG.${long}.${long}`, `eyJ${long}.eyJ${long}.${long}`, `https://hooks.slack.com/services/T000/B000/${long}`, `AccountKey=${long}==;`, `https://x.blob.core.windows.net/a?sig=${long}`, `https://church.example/page?rckipid=${long}`,
     "Server=x;Password=hunter2hunter2;", "/Users/jane/project/file.ts", "C:\\Users\\jane\\file.ts", "-----BEGIN RSA PRIVATE KEY-----", "https://user:pass@host.example/x",
   ];
@@ -64,7 +64,7 @@ test("one odd public record is left out, and a problem in a reviewed file stops 
 });
 
 test("text that nobody can see is removed from public records and refused in reviewed ones", () => {
-  const hidden = `Label${String.fromCodePoint(0xe0049, 0xe0067, 0xe006e, 0xfe00, 0xfe0f, 0x3164)} prints\u200b twice\u202e`;
+  const hidden = `Label${String.fromCodePoint(0xe0049, 0xe0067, 0xe006e, 0xfe00, 0xfe0f, 0x3164, 0x34f, 0x1d173)} prints\u200b twice\u202e`;
   const folder = mkdtempSync(join(tmpdir(), "data-"));
   writeFileSync(join(folder, "ideas.jsonl"), `${JSON.stringify({ id: "idea/1", number: 1, title: hidden, url: "https://community.rockrms.com/ideas/1", category: "Core", status: "open", votes: 1, release: null, submitted: null, areas: ["groups"] })}\n`);
   assert.equal(readCollected(folder).ideas[0]?.title, "Label prints twice");
@@ -75,7 +75,7 @@ test("text that nobody can see is removed from public records and refused in rev
   const read = readCollected(folder, (message) => said.push(message));
   assert.deepEqual(read.releases[0]?.notes.map((entry) => entry.text), ["Fixed labels."]);
   assert.doesNotMatch(JSON.stringify([changeList(read), buildRecords("no-such-folder", read)]), /jane/);
-  assert.deepEqual(said, ['releases: a "text" with an email address is left out']);
+  assert.deepEqual(said, ['release/19.9: a "text" with an email address']);
   rmSync(folder, { recursive: true });
   assert.match(problems({ text: hidden })[0] ?? "", /nobody can see/);
 });
@@ -144,5 +144,6 @@ test("an upgrade question names its two versions", () => {
   assert.deepEqual(upgradePair("What changes from 17.4 to 19?"), { from: "17.4", to: "19" });
   assert.deepEqual(upgradePair("We're on v16. What are the risks of jumping straight to v19?"), { from: "16", to: "19" });
   assert.deepEqual(upgradePair("What changed with check-in between version 17 and 19?"), { from: "17", to: "19" });
-  for (const question of ["Is there a bug in 19.4?", "Upgrade to 19", "Going from 19 to 18", "Group 25 to 30 people into new rooms", "How do I change the registration fee from 15.00 to 20.00?", "Move the service from 10.30 to 11.45", "Change the room from 12 to 14"]) assert.equal(upgradePair(question), null, question);
+  assert.deepEqual(upgradePair("What changes from 18.10 to 19.11?"), { from: "18.10", to: "19.11" });
+  for (const question of ["Is there a bug in 19.4?", "Upgrade to 19", "Going from 19 to 18", "Group 25 to 30 people into new rooms", "How do I change the registration fee from 15.00 to 20.00?", "Raise the price from 17.50 to 19.95", "Move the service from 10.30 to 11.45", "Change the room from 12 to 14"]) assert.equal(upgradePair(question), null, question);
 });

@@ -46,14 +46,16 @@ export type Collected = {
  * from it. In knowledge/, a person has to repair the file instead.
  */
 export function readCollected(folder: string, say: (message: string) => void = () => {}): Collected {
-  const read = <T>(name: string) =>
-    readRows<T>(join(folder, `${name}.jsonl`), (key, value) => {
-      if (typeof value !== "string") return value;
-      const text = visibleText(value);
-      const [found] = privateDetails(text);
-      if (found) say(`${name}: a "${key}" with ${found.what} is left out`);
-      return found ? "" : text;
-    });
+  const clean = (value: unknown, id: string, key: string): unknown => {
+    if (Array.isArray(value)) return value.map((entry) => clean(entry, id, key));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, clean(entry, id, name)]));
+    if (typeof value !== "string") return value;
+    const text = visibleText(value);
+    const [found] = privateDetails(text);
+    if (found) say(`${id}: a "${key}" with ${found.what}`);
+    return found ? "" : text;
+  };
+  const read = <T extends { id: string }>(name: string) => readRows<T>(join(folder, `${name}.jsonl`)).map((row) => clean(row, row.id, "") as T);
   const releases = read<ReleaseRow>("releases").map((row) => ({ ...row, notes: row.notes.filter((note) => note.text) }));
   return { issues: read("issues"), ideas: read("ideas"), releases, pages: read("pages"), recipes: read("recipes"), lava: read("lava"), models: read("models"), words: read("words") };
 }

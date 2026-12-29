@@ -143,6 +143,8 @@ test("a release that comes without its notes is not saved", async () => {
   assert.equal((await collectReleases()).length, 59 + 12);
   versions[1] = { version: "20.1 RC1", total: 10 };
   await assert.rejects(collectReleases(), /"20\.1 RC1" is not a core version/);
+  // A person can go on without it.
+  assert.equal((await collectReleases(true)).length, 58 + 12);
   versions[1] = { version: "19.1", total: 10 };
   globalThis.fetch = answer(4) as typeof fetch;
   await assert.rejects(collectReleases(), /lists 10 notes but returned 4/);

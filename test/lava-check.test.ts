@@ -130,7 +130,7 @@ test("mistakes that stop the whole template are errors", () => {
 
 test("quotes, raw text, and personalize blocks are read like Rock reads them", () => {
   for (const template of ["Don't {% raw %}{{ a | currency }} isn't {% endraw %}", "Don't {% comment %}{{ a | currency }} isn't {% endcomment %}", `{{ '{"a":{"b":1}}' | Upcase }}`, "{{ 'It\\'s' | Upcase }}", "{% personalize segment:'x' %}a{% otherwise %}b{% endpersonalize %}", "{{ 'https://x.org/?a=1' }}"]) assert.deepEqual(run(template).filter((line) => line.startsWith("error")), [], template);
-  for (const [template, expected] of [["{{ Groups ? 'a' : 'b' }}", /no `\? :`/], ["{% if !Groups %}{% endif %}", /no `!`/], ["{% if Groups === 1 %}{% endif %}", /three signs/], ["{{ 'x' | Append:'a' + 'b' }}", /no `\+`/], ["{% otherwise %}", /no `otherwise`/], ["{{ 'Now' | Date:'yyyy }} and {{ 'x' | Append:'a' }}", /never closed|not closed/]] as const) assert.match(run(template).join(" "), expected, template);
+  for (const [template, expected] of [["{{ Groups ? 'a' : 'b' }}", /no `\? :`/], ["{% if !Groups %}{% endif %}", /no `!`/], ["{% if Groups === 1 %}{% endif %}", /three signs/], ["{{ 'x' | Append:'a' + 'b' }}", /no `\+`/], ["{% otherwise %}", /no `otherwise`/], ["{{ 'Now' | Date:'yyyy }} and {{ 'x' | Append:'a' }}", /never closed|not closed/], ["<p>{{ 'x' | Append:'! }}</p>\n<p>We're glad. {{ 'x' }}</p>", /not closed/], ["{% if Groups == 'x %}Don't {{ 'b' }}{% endif %}", /not closed/]] as const) assert.match(run(template).join(" "), expected, template);
 });
 
 test("names are judged against one release", () => {
@@ -158,7 +158,7 @@ test("names of built-in functions are ordinary names", () => {
 
 test("a hostile template takes no longer than a big honest one", () => {
   const size = LONGEST_TEMPLATE;
-  const hostile = ["{%sql%}", "{%sql%}\n\n", "{{", "{%", "/-", "//-", "'", "{%if a.aa.aa.aa ", "{%raw%}", "{% x %}", "|a", "a[", "{{a|b:", "{%-  "].map((part) => part.repeat(Math.ceil(size / part.length)).slice(0, size));
+  const hostile = ["{%sql%}", "{%sql%}\n\n", "{{", "{%", "/-", "//-", "'", "{%if a.aa.aa.aa ", "{%raw%}", "{% x %}", "|a", "a[", "{{a|b:", "{%-  ", "{{\\'}}", "{{\\\"}}'", "{{ '\\' }}"].map((part) => part.repeat(Math.ceil(size / part.length)).slice(0, size));
   hostile.push(`{%if ${"a.aa".repeat(size / 4)}%}`, `{{ ${Array.from({ length: size / 8 }, (_, i) => `Persn${i} `).join("")} }}`, Array.from({ length: size / 14 }, (_, i) => `{{ Persn${i} }}`).join(""), `{{ x ${"| Date ".repeat(size / 7)} }}`, `{% sql %}${"\n".repeat(size)}`);
   for (const template of hostile) {
     const started = performance.now();

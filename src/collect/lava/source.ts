@@ -26,7 +26,7 @@ type Seen<T> = T & {
   /** Releases that have it, when not all of the ones read do. */
   in?: string[];
 };
-export type PlaceRow = Omit<LavaPlace, "id" | "key" | "templates"> & { id: string; version: string; versions: string[]; /** Releases that have the block without any Lava, and those that keep it only as an old version. */ plain?: string[]; old?: string[]; url: string; areas: string[]; templates: (Omit<LavaTemplate, "fields"> & { fields: Seen<LavaField>[] })[] };
+export type PlaceRow = Omit<LavaPlace, "id" | "key" | "guid" | "templates"> & { id: string; /** Fixed ids of the block type. A new block can take over the id of an old one. */ guids?: string[]; version: string; versions: string[]; /** Releases that have the block without any Lava, and those that keep it only as an old version. */ plain?: string[]; old?: string[]; url: string; areas: string[]; templates: (Omit<LavaTemplate, "fields"> & { fields: Seen<LavaField>[] })[] };
 export type ModelMapRow = Omit<ModelRow, "properties"> & { version: string; versions: string[]; url: string; areas: string[]; properties: (Seen<ModelProperty> & { /** Where to read it, when the described release does not have it. */ url?: string })[] };
 export type LavaWordRow = LavaWord & { version: string; versions: string[]; url: string };
 
@@ -146,7 +146,8 @@ function mergePlaces(facts: readonly Facts[]): PlaceRow[] {
   const merged = mergeRows(facts.map(({ release, places }) => ({ release, rows: places.map((place): LavaPlace => ({ ...place, key: keyOf(place), id: keyOf(place) })) })));
   const named = uniqueIds<LavaPlace>(merged.map((entry) => entry.row).sort((a, b) => (a.key < b.key ? -1 : 1)));
   const ids = new Map(named.map((place) => [place.key, place.id]));
-  return merged.map(({ row: { key, ...row }, version, versions, tag, all }): PlaceRow => {
+  return merged.map(({ row: { key, guid: _, ...row }, version, versions, tag, all }): PlaceRow => {
+    const guids = [...new Set(all.flatMap((entry) => entry.row.guid ?? []))];
     const names = [...new Set([...row.templates.map((template) => template.name), ...all.flatMap((entry) => entry.row.templates.map((template) => template.name))])];
     const templates = names.flatMap((name) => {
       const found = all.flatMap((entry) => entry.row.templates.filter((template) => template.name === name).map((template) => ({ version: entry.version, template })));
@@ -155,10 +156,10 @@ function mergePlaces(facts: readonly Facts[]): PlaceRow[] {
       if (!main || (main.version !== version && row.templates.length > 0)) return [];
       return [{ ...main.template, fields: mergeItems(found.map((entry) => ({ version: entry.version, items: entry.template.fields })), main.version, (field) => field.key) }];
     });
-    const elsewhere = facts.filter(({ release }) => !versions.includes(release.version)).map(({ release, blocks }) => ({ version: release.version, block: blocks.get(row.guid ?? "") }));
+    const elsewhere = facts.filter(({ release }) => !versions.includes(release.version)).map(({ release, blocks }) => ({ version: release.version, block: guids.map((guid) => blocks.get(guid)).find(Boolean) }));
     const plain = elsewhere.filter(({ block }) => block && !block.lava).map((entry) => entry.version);
     const old = elsewhere.filter(({ block }) => block?.lava && block.obsolete).map((entry) => entry.version);
-    return { ...row, id: `lava/${ids.get(key) ?? row.id}`, version, versions, ...(plain.length > 0 ? { plain } : {}), ...(old.length > 0 ? { old } : {}), url: fileUrl(tag, row.file, row.templates[0]?.line), areas: placeAreas(row), templates };
+    return { ...row, id: `lava/${ids.get(key) ?? row.id}`, ...(guids.length > 0 ? { guids } : {}), version, versions, ...(plain.length > 0 ? { plain } : {}), ...(old.length > 0 ? { old } : {}), url: fileUrl(tag, row.file, row.templates[0]?.line), areas: placeAreas(row), templates };
   }).sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
