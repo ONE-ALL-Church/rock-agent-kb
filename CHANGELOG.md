@@ -11,8 +11,8 @@ The first version searched a database for every question. It failed when more th
 ### Better
 
 - **Search** finds a useful record for 77% of questions that it was never tuned on, up from 32%. [How it was measured](eval/README.md).
-- **It stays up.** No question needs a database. One copy on a laptop answered 3,168 requests in a row without an error, at about 210 a second.
-- **Short answers.** A search costs about 800 tokens. The six tools cost about 1,400 tokens to load, down from 6,000 for 35 tools. The skill shrank from 13,000 tokens to 600.
+- **It stays up.** No question needs a database. One copy on a laptop answered 3,168 requests in a row without an error, at about 180 a second.
+- **Short answers.** A search costs about 800 tokens. The six tools cost about 1,400 tokens to load, down from 6,000 for 35 tools. The skill shrank from 13,000 tokens to 700.
 - **Lava merge fields** for more than 400 places in five releases, read from Rock's source code. Before, there were 42 places, written by hand, up to Rock 19.2.
 - **It says "no clear answer"** when nothing fits, and names the word that it could not find.
 
