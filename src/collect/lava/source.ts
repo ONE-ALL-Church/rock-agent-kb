@@ -13,7 +13,7 @@ import { compareVersionText, normalizeVersion } from "../../core/versions.ts";
 import { SourceError } from "../http.ts";
 import { findLanguage, type LavaWord } from "./language.ts";
 import { findModels, type ModelProperty, type ModelRow } from "./models.ts";
-import { findPlaces, type LavaField, type LavaPlace, type LavaTemplate, type SourceFile } from "./places.ts";
+import { findPlaces, uniqueIds, type LavaField, type LavaPlace, type LavaTemplate, type SourceFile } from "./places.ts";
 
 const REPOSITORY = "https://github.com/SparkDevNetwork/Rock.git";
 const FOLDERS = ["/Rock/**/*.cs", "/Rock.Blocks/**/*.cs", "/RockWeb/Blocks/**/*.cs", "/RockWeb/App_Code/**/*.cs", "/Rock.Lava*/**/*.cs", "/Rock.Rest/**/*.cs", "/Rock.Enums/**/*.cs", "/Rock.Common/**/*.cs"];
@@ -26,8 +26,8 @@ type Seen<T> = T & {
   /** Releases that have it, when not all of the ones read do. */
   in?: string[];
 };
-export type PlaceRow = Omit<LavaPlace, "id" | "templates"> & { id: string; version: string; versions: string[]; url: string; areas: string[]; templates: (Omit<LavaTemplate, "fields"> & { fields: Seen<LavaField>[] })[] };
-export type ModelMapRow = Omit<ModelRow, "properties"> & { version: string; versions: string[]; url: string; areas: string[]; properties: Seen<ModelProperty>[] };
+export type PlaceRow = Omit<LavaPlace, "id" | "key" | "templates"> & { id: string; version: string; versions: string[]; url: string; areas: string[]; templates: (Omit<LavaTemplate, "fields"> & { fields: Seen<LavaField>[] })[] };
+export type ModelMapRow = Omit<ModelRow, "properties"> & { version: string; versions: string[]; url: string; areas: string[]; properties: (Seen<ModelProperty> & { /** Where to read it, when the described release does not have it. */ url?: string })[] };
 export type LavaWordRow = LavaWord & { version: string; versions: string[]; url: string };
 
 export type SourceFacts = { releases: Release[]; places: PlaceRow[]; models: ModelMapRow[]; words: LavaWordRow[] };
@@ -104,7 +104,7 @@ function readFiles(folder: string): SourceFile[] {
 
 const fileUrl = (tag: string, file: string, line?: number) => `https://github.com/SparkDevNetwork/Rock/blob/${tag}/${file.split("/").map(encodeURIComponent).join("/")}${line ? `#L${line}` : ""}`;
 
-type Merged<T> = { row: T; version: string; versions: string[]; tag: string; all: { version: string; row: T }[] };
+type Merged<T> = { row: T; version: string; versions: string[]; tag: string; all: { version: string; tag: string; row: T }[] };
 
 /** One entry per id. The newest stable release that has it describes it. */
 function mergeRows<T extends { id: string }>(sets: readonly { release: Release; rows: readonly T[] }[]): Merged<T>[] {
@@ -112,7 +112,7 @@ function mergeRows<T extends { id: string }>(sets: readonly { release: Release; 
   for (const { release, rows } of sets) {
     for (const row of rows) {
       const existing = merged.get(row.id);
-      const all = [...(existing?.all ?? []), { version: release.version, row }];
+      const all = [...(existing?.all ?? []), { version: release.version, tag: release.tag, row }];
       const versions = all.map((entry) => entry.version);
       const keep = existing && existing.stable && !release.stable;
       merged.set(row.id, keep ? { ...existing, all, versions } : { row, version: release.version, tag: release.tag, stable: release.stable, versions, all });
@@ -139,7 +139,11 @@ function mergeItems<I>(all: readonly { version: string; items: readonly I[] }[],
 type Facts = { release: Release; places: LavaPlace[]; models: ModelRow[] };
 
 function mergePlaces(facts: readonly Facts[]): PlaceRow[] {
-  return mergeRows(facts.map(({ release, places }) => ({ release, rows: places }))).map(({ row, version, versions, tag, all }) => {
+  // The same place in several releases is found by its key. Ids are given afterwards, so they do not depend on the release.
+  const merged = mergeRows(facts.map(({ release, places }) => ({ release, rows: places.map((place): LavaPlace => ({ ...place, id: place.key })) })));
+  const named = uniqueIds<LavaPlace>(merged.map((entry) => entry.row).sort((a, b) => (a.key < b.key ? -1 : 1)));
+  const ids = new Map(named.map((place) => [place.key, place.id]));
+  return merged.map(({ row: { key, ...row }, version, versions, tag, all }): PlaceRow => {
     const names = [...new Set([...row.templates.map((template) => template.name), ...all.flatMap((entry) => entry.row.templates.map((template) => template.name))])];
     const templates = names.flatMap((name) => {
       const found = all.flatMap((entry) => entry.row.templates.filter((template) => template.name === name).map((template) => ({ version: entry.version, template })));
@@ -148,11 +152,11 @@ function mergePlaces(facts: readonly Facts[]): PlaceRow[] {
       if (!main || (main.version !== version && row.templates.length > 0)) return [];
       return [{ ...main.template, fields: mergeItems(found.map((entry) => ({ version: entry.version, items: entry.template.fields })), main.version, (field) => field.key) }];
     });
-    return { ...row, id: `lava/${row.id}`, version, versions, url: fileUrl(tag, row.file, row.templates[0]?.line), areas: placeAreas(row), templates };
-  });
+    return { ...row, id: `lava/${ids.get(key) ?? row.id}`, version, versions, url: fileUrl(tag, row.file, row.templates[0]?.line), areas: placeAreas(row), templates };
+  }).sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
-function placeAreas(place: LavaPlace): string[] {
+function placeAreas(place: Omit<LavaPlace, "key">): string[] {
   const areas = areasInText(`${place.category ?? ""} ${place.title}`, 2);
   return [...new Set([...(place.kind === "workflow action" ? ["workflows"] : []), ...(place.kind === "mobile block" ? ["mobile"] : []), ...(place.kind === "check-in label" ? ["check-in"] : []), ...areas, "lava"])].slice(0, 4);
 }
@@ -170,6 +174,9 @@ function mergeModels(facts: readonly Facts[]): ModelMapRow[] {
     versions,
     url: fileUrl(tag, row.file),
     areas: [...new Set([DOMAIN_AREAS[row.domain] ?? "platform-configuration", ...areasInText(row.name.replace(/([a-z])([A-Z])/g, "$1 $2"), 1)])],
-    properties: mergeItems(all.map((entry) => ({ version: entry.version, items: entry.row.properties })), version, (property) => property.name),
+    properties: mergeItems(all.map((entry) => ({ version: entry.version, items: entry.row.properties })), version, (property) => property.name).map((property) => {
+      const last = property.in && !property.in.includes(version) ? all.find((entry) => entry.version === property.in?.at(-1)) : undefined;
+      return last ? { ...property, url: fileUrl(last.tag, last.row.file) } : property;
+    }),
   }));
 }

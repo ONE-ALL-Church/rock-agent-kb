@@ -2,7 +2,8 @@
 import { KINDS, TRUST, type Kind } from "../core/record.ts";
 import { bestPassage } from "../core/passage.ts";
 import type { Card } from "../core/search.ts";
-import { sharedWords, type SearchOptions } from "../core/search.ts";
+import { filterFor, sharedWords, versionFit, type SearchOptions } from "../core/search.ts";
+import { parseVersion } from "../core/versions.ts";
 import type { Store } from "./store.ts";
 import { upgradeAdvice } from "./upgrade.ts";
 
@@ -10,7 +11,21 @@ import { upgradeAdvice } from "./upgrade.ts";
 export const DEFAULT_CHARACTERS = 12_000;
 export const MOST_CHARACTERS = 24_000;
 
-const KIND_NAMES: Record<Kind, string> = { guide: "guide", fact: "fact", lesson: "church lesson", recipe: "recipe", lava: "lava", model: "data model", issue: "issue", idea: "idea", release: "release note", page: "official page" };
+const KIND_NAMES: Record<Kind, string> = { guide: "guide", fact: "fact", lesson: "lesson from a church", recipe: "recipe from a church", lava: "lava", model: "data model", issue: "issue", idea: "idea from a user", release: "release note", page: "official page" };
+
+/** The title with a mark in front, so that a reader knows whose words follow. */
+export function heading(card: Card): string {
+  const { kind, facts } = card;
+  const state = kind !== "issue" ? "" : facts.fixed?.length ? ", fixed" : facts.state !== "open" ? ", closed" : facts.confirmed ? ", confirmed" : ", not confirmed";
+  return `[${KIND_NAMES[kind]}${state}] ${card.title}`;
+}
+
+/** Where a record comes from, in a few words. */
+function origin(card: Card): string {
+  if (card.kind === "idea") return "a wish from a user, not a feature";
+  if (card.kind === "issue" && card.facts.confirmed) return "from a user; confirmed by the Rock team";
+  return card.kind === "issue" && card.facts.fixed?.length ? "from Rock's public tracker" : TRUST[card.trust];
+}
 
 /** One line of facts: state, versions, date. */
 export function factLine(card: Card): string {
@@ -24,7 +39,7 @@ export function factLine(card: Card): string {
   else if (card.kind === "lava" || card.kind === "model") parts.push(`Rock ${facts.version ?? facts.rock?.at(-1) ?? ""}`);
   else if (facts.rock?.length) parts.push(`Rock ${facts.rock.join(", ")}`);
   if (facts.date && card.kind !== "lava" && card.kind !== "model") parts.push(facts.date.slice(0, card.kind === "guide" ? 7 : 10));
-  parts.push(TRUST[card.trust]);
+  parts.push(origin(card));
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -32,12 +47,11 @@ export type SearchAnswer = { text: string; found: number; confident: boolean; ca
 
 const NOTHING = "Nothing in this knowledge base answers that.";
 
-export async function answerSearch(store: Store, query: string, options: SearchOptions & { state?: string | null }): Promise<SearchAnswer> {
+export async function answerSearch(store: Store, query: string, options: SearchOptions): Promise<SearchAnswer> {
   const question = query.replace(/\s+/g, " ").trim();
   const { limit = 6 } = options;
-  const result = question ? store.search(question, { ...options, limit: options.state ? 60 : limit }) : { hits: browse(store, options), confident: true, absent: [], unknown: [] };
-  const wanted = options.state?.toLowerCase();
-  const hits = (wanted ? result.hits.filter((hit) => hit.card.facts.state?.toLowerCase().includes(wanted)) : result.hits).slice(0, limit);
+  const result = question ? store.search(question, { ...options, limit }) : { hits: browse(store, options), confident: true, absent: [], unknown: [] };
+  const { hits } = result;
   if (hits.length === 0) return { text: `${NOTHING} ${advice(question)}`, found: 0, confident: false, cards: [] };
   const passages = await Promise.all(hits.map(async (hit) => {
     const passage = bestPassage(newInText(hit.card, await store.text(hit.record)), question || hit.card.title, 300).text;
@@ -45,7 +59,7 @@ export async function answerSearch(store: Store, query: string, options: SearchO
     const words = hit.card.kind === "page" && question ? sharedWords(store.index, hit.record, question) : [];
     return words.length > 0 ? `${passage}. The page mentions: ${words.slice(0, 8).join(", ")}.` : passage;
   }));
-  const spelling = result.unknown.filter((entry) => entry.used).map((entry) => `"${entry.word}" as "${entry.used}"`);
+  const spelling = result.unknown.filter((entry) => entry.used && !result.absent.some((name) => name.toLowerCase().includes(entry.word))).map((entry) => `"${entry.word}" as "${entry.used}"`);
   const upgrade = question && !options.kinds ? await upgradeAdvice(store, question) : null;
   const absent = result.absent.slice(0, 3).map((word) => `"${word}"`).join(" or ");
   const head = upgrade
@@ -53,7 +67,7 @@ export async function answerSearch(store: Store, query: string, options: SearchO
     : result.confident
       ? `${hits.length} result${hits.length === 1 ? "" : "s"}${question ? ` for "${shorten(question, 80)}"` : ""}. Use kb_fetch with an id to read one in full.`
       : `No clear answer here for "${shorten(question, 80)}".${absent ? ` No good match mentions ${absent}.` : ""} The closest records follow. Treat them as leads, and say so if none of them fits. ${advice(question)}`;
-  const lines = hits.map((hit, i) => `${i + 1}. [${KIND_NAMES[hit.card.kind]}] ${hit.card.title}\n   id: ${hit.card.id}${passages[i] ? `\n   ${passages[i]}` : ""}\n   ${factLine(hit.card)} · ${hit.card.url}`);
+  const lines = hits.map((hit, i) => `${i + 1}. ${heading(hit.card)}\n   id: ${hit.card.id}${passages[i] ? `\n   ${passages[i]}` : ""}\n   ${factLine(hit.card)} · ${hit.card.url}`);
   return {
     text: `${head}${spelling.length > 0 ? ` Read ${spelling.join(" and ")}.` : ""}\n\n${lines.join("\n\n")}`,
     found: hits.length,
@@ -78,62 +92,72 @@ function newInText(card: Card, text: string): string {
   return text.replace(/\n\nSources: .*$/s, "");
 }
 
-/** With no question: the newest or most wanted records that fit the filters. */
-function browse(store: Store, options: SearchOptions & { state?: string | null }): { record: number; card: Card }[] {
-  const wanted = options.state?.toLowerCase();
-  const found: { record: number; card: Card }[] = [];
+/** With no question: the newest or most wanted records that fit the filters, those for the Rock release in use first. */
+function browse(store: Store, options: SearchOptions): { record: number; card: Card }[] {
+  const { allowed } = filterFor(options);
+  const version = parseVersion(options.version);
+  const found: { record: number; card: Card; fit: number }[] = [];
   for (let record = 0; record < store.size; record += 1) {
     const card = store.card(record);
-    if (options.kinds && !options.kinds.includes(card.kind)) continue;
-    if (options.area && !card.areas.includes(options.area)) continue;
-    if (wanted && !card.facts.state?.toLowerCase().includes(wanted)) continue;
-    if (card.facts.type === "property") continue;
-    found.push({ record, card });
+    if (card.facts.type !== "property" && allowed(card)) found.push({ record, card, fit: version ? versionFit(card, version) : 1 });
   }
   const rank = (card: Card) => (card.kind === "idea" ? String(card.facts.votes ?? 0).padStart(6, "0") : (card.facts.date ?? ""));
-  return found.sort((a, b) => (rank(a.card) < rank(b.card) ? 1 : -1)).slice(0, options.limit ?? 6);
+  return found.sort((a, b) => b.fit - a.fit || (rank(a.card) < rank(b.card) ? 1 : -1)).slice(0, options.limit ?? 6);
 }
 
-export type FetchAnswer = { text: string; found: number; records: { card: Card; text: string }[] };
+/** One record as it is shown: perhaps only some lines, or only a part. */
+export type Shown = { card: Card; text: string; /** Where to go on when the record is longer. */ next: number | null; /** Lines that matched, when only those are shown. */ matched: number | null };
+export type FetchAnswer = { text: string; found: number; records: Shown[]; missing: string[] };
 
 export async function answerFetch(store: Store, references: readonly string[], options: { find?: string | null; from?: number; characters?: number } = {}): Promise<FetchAnswer> {
   const budget = Math.min(options.characters ?? DEFAULT_CHARACTERS, MOST_CHARACTERS);
   const each = Math.floor(budget / Math.max(1, references.length));
-  const records: FetchAnswer["records"] = [];
-  const parts = await Promise.all(references.map(async (reference) => {
+  const shown = await Promise.all(references.map(async (reference): Promise<Shown | string> => {
     const record = store.resolve(reference);
-    if (record < 0) return missing(store, reference);
-    const card = store.card(record);
+    if (record < 0) return reference;
     let text = await store.text(record);
-    records.push({ card, text });
-    let note = "";
+    let matched: number | null = null;
     if (options.find) {
       const kept = matchingLines(text, options.find);
-      note = kept.count > 0 ? `\n\n(Showing the ${kept.count} line${kept.count === 1 ? "" : "s"} that match "${options.find}".)` : `\n\nNothing in this record matches "${options.find}".`;
+      matched = kept.count;
       text = kept.text;
     }
-    const from = Math.max(0, options.from ?? 0);
+    const from = Math.min(Math.max(0, options.from ?? 0), text.length);
     const cut = cutText(text.slice(from), each);
-    if (cut.length < text.length - from) note += `\n\n(${text.length - from - cut.length} more characters. Ask for from=${from + cut.length}${text.length > 20_000 ? ", or use find to get only the lines you need" : ""}.)`;
-    return `# ${card.title}\nid: ${card.id} · ${factLine(card)}\nsource: ${card.url}\n\n${cut}${note}`;
+    const next = from + cut.length < text.length ? from + cut.length : null;
+    return { card: store.card(record), text: cut, next, matched };
   }));
-  return { text: parts.join("\n\n---\n\n"), found: records.length, records };
+  const parts = shown.map((entry) => {
+    if (typeof entry === "string") return missingText(store, entry);
+    const { card, text, next, matched } = entry;
+    const notes = [
+      matched === null ? "" : matched > 0 ? `(Showing the ${matched} line${matched === 1 ? "" : "s"} that match "${shorten(options.find ?? "", 60)}".)` : `Nothing in this record matches "${shorten(options.find ?? "", 60)}".`,
+      next === null ? "" : `(There is more. Ask for from=${next}, or use find to get only the lines you need.)`,
+    ].filter(Boolean);
+    return `# ${heading(card)}\nid: ${card.id} · ${factLine(card)}\nsource: ${card.url}\n\n${[text, ...notes].filter(Boolean).join("\n\n")}`;
+  });
+  const records = shown.filter((entry) => typeof entry !== "string");
+  return { text: parts.join("\n\n---\n\n"), found: records.length, records, missing: shown.filter((entry) => typeof entry === "string") };
 }
 
-function missing(store: Store, reference: string): string {
+function missingText(store: Store, reference: string): string {
   const close = store.search(reference.replace(/[/_:#.-]+/g, " "), { limit: 3 }).hits.map((hit) => `${hit.card.id} (${hit.card.title})`);
-  return `No record "${reference}".${close.length > 0 ? ` Close matches: ${close.join("; ")}.` : ""}`;
+  return `No record "${shorten(reference, 100)}".${close.length > 0 ? ` Close matches: ${close.join("; ")}.` : ""}`;
 }
 
-/** Keeps headings and the lines that contain every word. */
+/** The lines that contain every word, under their headings. A heading that matches brings its whole section. */
 function matchingLines(text: string, find: string): { text: string; count: number } {
   const words = find.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const has = (line: string) => words.every((word) => line.toLowerCase().includes(word));
   const out: string[] = [];
   let heading = "";
+  let whole = false;
   let count = 0;
   for (const line of text.split("\n")) {
-    if (/^#{1,6}\s/.test(line)) heading = line;
-    else if (words.every((word) => line.toLowerCase().includes(word))) {
+    if (/^#{1,6}\s/.test(line)) {
+      heading = line;
+      whole = has(line);
+    } else if (line.trim() && (whole || has(line))) {
       if (heading) out.push(heading);
       heading = "";
       out.push(line);

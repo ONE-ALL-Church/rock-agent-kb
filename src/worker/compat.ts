@@ -12,7 +12,7 @@ const ALIASES: Record<string, Record<string, string>> = {
   kb_search: { q: "query", question: "query", search: "query", text: "query", term: "query", kind: "kinds", type: "kinds", types: "kinds", rock_version: "version", max_results: "limit", top_k: "limit", count: "limit", status: "state", concept: "area", concept_id: "area", topic: "area", category: "area" },
   kb_fetch: { id: "ids", result_id: "ids", record_id: "ids", claim_id: "ids", claim_ids: "ids", concept_id: "ids", recipe_id: "ids", idea: "ids", issue: "ids", url: "ids", query: "find", filter: "find", offset: "from" },
   kb_lava_fields: { name: "place", block: "place", context: "place", context_id: "place", query: "place", rock_version: "version" },
-  kb_lava_check: { lava: "template", code: "template", text: "template", content: "template", block: "place", context: "place", context_id: "place", known_fields: "fields" },
+  kb_lava_check: { lava: "template", code: "template", text: "template", content: "template", block: "place", context: "place", context_id: "place", known_fields: "fields", rock_version: "version" },
   kb_upgrade: { from_version: "from", current: "from", start: "from", to_version: "to", target: "to", end: "to", topic: "area", concept: "area" },
   kb_feedback: { type: "problem", kind: "problem", text: "message", reason: "message", description: "message", comment: "message", record: "id", record_id: "id", result_id: "id" },
 };
@@ -22,6 +22,8 @@ const KIND_WORDS: Record<string, Kind> = {
   claim: "fact", concept: "guide", model_map: "model", entity: "model", lava_context: "lava", merge_field: "lava", example: "recipe", contribution: "lesson",
 };
 
+/** A value that the table itself has. "constructor" is not one. */
+const own = <T>(table: Record<string, T>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 const text = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
 const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(text) : text(value).split(/[,\n]/)).map((entry) => entry.trim()).filter(Boolean);
 const present = (args: Args): Args => Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined && value !== null && value !== ""));
@@ -29,16 +31,16 @@ const present = (args: Args): Args => Object.fromEntries(Object.entries(args).fi
 function toKind(word: string): Kind | null {
   const name = word.toLowerCase().trim().replace(/[\s-]+/g, "_");
   const single = name.replace(/ies$/, "y").replace(/s$/, "");
-  const found = name in KINDS ? name : single in KINDS ? single : (KIND_WORDS[name] ?? KIND_WORDS[single]);
+  const found = Object.hasOwn(KINDS, name) ? name : Object.hasOwn(KINDS, single) ? single : (own(KIND_WORDS, name) ?? own(KIND_WORDS, single));
   return (found as Kind | undefined) ?? null;
 }
 
 /** Uses the right names and types for arguments that are nearly right. */
 export function tidyArguments(name: string, given: unknown): Args {
-  const aliases = ALIASES[name] ?? {};
+  const aliases = Object.hasOwn(ALIASES, name) ? (ALIASES[name] ?? {}) : {};
   const args: Args = {};
   for (const [key, value] of Object.entries((given ?? {}) as Args)) {
-    const real = aliases[key] ?? aliases[key.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase()] ?? key;
+    const real = own(aliases, key) ?? own(aliases, key.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase()) ?? key;
     // A correct name wins over an alias.
     if (real === key || !(real in ((given ?? {}) as Args))) args[real] = value;
   }
@@ -104,8 +106,8 @@ const CURRENT = new Set(TOOLS.map((tool) => tool.name));
 /** The call that answers this request today, or the same call when it is already right. */
 export function tidyCall(name: string, given: unknown): Call {
   const args = (given ?? {}) as Args;
-  if (name === "kb_feedback" && "rating" in args) return tidyCall("kb_feedback", { problem: Number(args.rating) >= 4 ? "helpful" : "unclear", message: `Rated ${text(args.rating)}. ${text(args.reason)}`, id: args.result_id });
-  const old = CURRENT.has(name) ? undefined : OLD_TOOLS[name];
+  if (name === "kb_feedback" && "rating" in args) return tidyCall("kb_feedback", { problem: Number(args.rating) === 1 || Number(args.rating) >= 4 ? "helpful" : "unclear", message: `Rated ${text(args.rating)}. ${text(args.reason)}`, id: args.result_id });
+  const old = !CURRENT.has(name) && Object.hasOwn(OLD_TOOLS, name) ? OLD_TOOLS[name] : undefined;
   const call = old ? old(args) : { name, args };
   return { name: call.name, args: tidyArguments(call.name, call.args) };
 }

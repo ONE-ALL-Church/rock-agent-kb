@@ -62,9 +62,10 @@ time per search                ${(score.milliseconds / questions.length).toFixed
 // Results without a grade count as useless, so a good change can lower the numbers a little. A bad one lowers them a lot.
 if (process.argv.includes("--gate")) {
   const problems = [
-    score.useful / score.questions < 0.6 ? "fewer than 60% of the questions find a useful record" : "",
-    score.ndcg / score.questions < 0.52 ? "the order of the results got worse" : "",
-    score.refused / score.offTopic < 0.88 ? "off-topic questions get confident answers" : "",
+    score.useful / score.questions < 0.76 ? "fewer than 76% of the questions find a useful record" : "",
+    score.ndcg / score.questions < 0.66 ? "the order of the results is below 0.66" : "",
+    score.refused / score.offTopic < 0.88 ? "more than 12% of the off-topic questions get a sure answer" : "",
+    score.confident / Math.max(1, score.useful) < 0.8 ? "fewer than 80% of the useful answers are given as sure" : "",
   ].filter(Boolean);
   for (const problem of problems) console.log(`${process.env.GITHUB_ACTIONS ? "::error::" : ""}The search got worse: ${problem}.`);
   process.exitCode = problems.length > 0 ? 1 : 0;

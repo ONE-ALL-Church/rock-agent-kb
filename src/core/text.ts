@@ -3,6 +3,15 @@
  * way, so both import this file.
  */
 
+/**
+ * Removes characters that a person cannot see: control codes, text direction
+ * marks, zero-width characters, and Unicode tags. They can hide an instruction
+ * for an AI agent inside a harmless title.
+ */
+export function visibleText(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|\udb40[\udc00-\udfff]/g, "");
+}
+
 /** Phrases that people write several ways. Each becomes one word. */
 const COMPOUNDS: ReadonlyArray<readonly [RegExp, string]> = (
   [
@@ -47,7 +56,7 @@ const COMPOUNDS: ReadonlyArray<readonly [RegExp, string]> = (
 const STOP_WORDS = new Set(
   (
     "a about after again all also am an and any anyone are as at be been before being but by can cannot could did do does doing done " +
-    "each either else ever for from get gets getting give given go goes going got had has have having he her here hers him his how i id " +
+    "each either else ever every everyone everybody everything for from get gets getting give given go goes going got had has have having he her here hers him his how i id " +
     "if im in into is isnt it its ive just know let like look looks make makes many may maybe me might more most much must my need needs " +
     "no nor not now of off on once one only or other our ours out over own please really same see seem she should so some someone " +
     "something still such take tell than that thats weve theyre theres youre were the their them then there these they thing things this those through to too under until up us use " +
@@ -61,7 +70,7 @@ const STOP_WORDS = new Set(
 const KEEP = new Set([
   "address", "analysis", "analytics", "apis", "bus", "campus", "class", "communications", "css", "during", "feed", "gps", "https", "ios",
   "login", "meeting", "news", "need", "nothing", "obsidian", "process", "rating", "setting", "settings", "sms", "speed", "status", "string",
-  "tasks", "this", "tvos", "building", "listing", "pricing", "seed", "embed", "shared", "gas", "alias", "canvas", "iis", "dns", "tls", "aws",
+  "stripe", "tasks", "this", "tvos", "building", "listing", "pricing", "seed", "embed", "shared", "gas", "alias", "canvas", "iis", "dns", "tls", "aws",
 ]);
 const KEEP_AS: Record<string, string> = {
   settings: "setting", communications: "communication", apis: "api", tasks: "task", children: "child", people: "person", persons: "person",
@@ -110,7 +119,7 @@ const WORD = /[a-z0-9]+(?:\.[0-9]+)*/g;
 /** Splits text into matching terms. Stop words are dropped but keep their position. */
 export function tokenize(text: string): Token[] {
   // Split identifiers while the capitals are still there, and keep the joined form too.
-  const marked = text
+  const marked = visibleText(text)
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[\u2018\u2019]/g, "'")

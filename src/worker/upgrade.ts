@@ -20,11 +20,13 @@ export function attention(text: string): number {
   return SIGNS.find(([, pattern]) => pattern.test(text))?.[0] ?? 0;
 }
 
-const LIMITS = { action: 28, security: 6, added: 10, improved: 6, fixed: 8, open: 8, later: 8, data: 12 };
+const LIMITS = { action: 28, security: 6, added: 10, improved: 6, fixed: 8, open: 8, later: 8, data: 12, places: 20 };
 
-/** The two versions of a question such as "We are on 16. What breaks if we jump to 19?", or null. */
+/** The two versions of a question such as "We are on v16. What breaks if we jump to 19?", or null. */
 export function upgradePair(question: string): { from: string; to: string } | null {
   if (!/\b(?:upgrad\w*|updat\w+|jump\w*|mov(?:e|ing)|chang\w+|differen\w+|new|break\w*|risks?|skip\w*|go(?:ing)?)\b/i.test(question)) return null;
+  // "from 10 to 12 years" is not about Rock versions.
+  if (!/\bupgrad|\bv\d{2}\b|\b(?:rock|versions?|releases?) v?\d{2}\b|\b\d{2}\.\d/i.test(question)) return null;
   const version = "v?(\\d{2}(?:\\.\\d{1,2})?)(?:\\.x)?\\b";
   for (const pattern of [`\\bfrom (?:rock )?(?:version )?${version}.{0,40}?\\bto (?:rock )?(?:version )?${version}`, `\\bbetween (?:rock )?(?:version )?${version} and (?:version )?${version}`, `\\b(?:on|running|have|at|still) (?:rock )?(?:version )?${version}.{0,90}?\\b(?:to|for) (?:rock )?(?:version )?${version}`]) {
     const match = new RegExp(pattern, "is").exec(question);
@@ -49,9 +51,9 @@ export async function answerUpgrade(store: Store, from: string, to: string, area
   const newest = store.meta.rock.newestRelease;
   const end = parseVersion(/^(?:latest|newest|current)$/i.test(to.trim()) || !to.trim() ? newest : to);
   if (!start || !end) return { text: `Give two Rock releases, such as from "17.4" to "${newest}".`, found: 0, failed: true };
-  if (compareVersions(start, end) >= 0) return { text: `"${from}" is not older than "${to}". The newest release here is ${newest}.`, found: 0, failed: true };
+  if (compareVersions(start, end) >= 0) return { text: `Rock ${formatVersion(start)} is not older than Rock ${formatVersion(end)}. The newest release here is ${newest}.`, found: 0, failed: true };
   const area = areaText ? findArea(areaText) : null;
-  if (areaText && !area) return { text: `"${areaText}" is not a topic area. Areas: ${AREAS.map((entry) => entry.id).join(", ")}.`, found: 0, failed: true };
+  if (areaText && !area) return { text: `This knowledge base does not know that area. Areas: ${AREAS.map((entry) => entry.id).join(", ")}.`, found: 0, failed: true };
 
   const releases = new Map(list.releases.map((release) => [release.version, { ...release, parsed: parseVersion(release.version) as Version }]));
   const target = pickRelease([...releases.values()].map((release) => release.parsed), end);
@@ -64,10 +66,17 @@ export async function answerUpgrade(store: Store, from: string, to: string, area
     if (parsed[0] === target[0]) return compareVersions(parsed, target) <= 0 && compareVersions(parsed, start) > 0;
     return compareVersions(parsed, start) > 0 && (parsed[0] ?? 0) < (target[0] ?? 0) && (date ?? "9999") <= targetDate;
   };
-  /** Changes that the start release already had. */
+  /**
+   * Changes that the start release already had. Rock fixes several lines on the
+   * same day, so 17.14 is newer than 19.4: an older line counts only up to the
+   * day on which the start release came out.
+   */
+  const startDate = releases.get(formatVersion(pickRelease([...releases.values()].map((release) => release.parsed), start)))?.date ?? "";
   const alreadyThere = (change: Change) => change.versions.some((version) => {
-    const parsed = parseVersion(version);
-    return parsed !== null && compareVersions(parsed, start) <= 0;
+    const release = releases.get(version);
+    if (!release) return false;
+    if (release.parsed[0] === start[0]) return compareVersions(release.parsed, start) <= 0;
+    return (release.parsed[0] ?? 0) < (start[0] ?? 0) && Boolean(release.date) && (release.date ?? "") <= startDate;
   });
   const changes = list.changes.filter((change) => change.versions.some(onPath) && !alreadyThere(change) && (!area || change.areas.includes(area.id)));
 
@@ -109,7 +118,7 @@ export async function answerUpgrade(store: Store, from: string, to: string, area
     else if (fixed.length > 0 && reported.some((version) => version[0] === target[0] && compareVersions(version, target) <= 0) && fixState(target, fixed) === "not-fixed") later.push({ text: `- ${shorten(card.title, 150)} (${card.id}, fixed in ${card.facts.fixed?.join(", ")})`, date: card.facts.date ?? "" });
   }
   if (later.length > 0) sections.push(`## Bugs reported in ${target[0]}.x and fixed only after ${formatVersion(target)} (${later.length})\n\n${later.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, Math.round(LIMITS.later * scale)).map((entry) => entry.text).join("\n")}`);
-  if (open.length > 0) sections.push(`## Open bugs reported on ${(target[0] ?? 0) - 1}.x or ${target[0]}.x (${open.length})\n\n${open.slice(0, Math.round(LIMITS.open * scale)).join("\n")}`);
+  if (open.length > 0) sections.push(`## Open bugs reported on ${(target[0] ?? 0) - 1}.x or ${target[0]}.x (${open.length})\n\nThese are reports from users. Most are not confirmed.\n\n${open.slice(0, Math.round(LIMITS.open * scale)).join("\n")}`);
 
   // Model properties and merge fields that appear or disappear.
   const lineOf = (version: string) => parseVersion(version)?.[0];
@@ -118,8 +127,12 @@ export async function answerUpgrade(store: Store, from: string, to: string, area
   const gone = start[0] === target[0] ? [] : differ.filter((entry) => has(entry, start[0]) && !has(entry, target[0]));
   const added = start[0] === target[0] ? [] : differ.filter((entry) => !has(entry, start[0]) && has(entry, target[0]));
   const names = (entries: { name: string }[]) => `${entries.slice(0, Math.round(LIMITS.data * scale)).map((entry) => `\`${entry.name}\``).join(", ")}${entries.length > LIMITS.data * scale ? `, and ${entries.length - Math.round(LIMITS.data * scale)} more` : ""}`;
-  if (gone.length > 0) sections.push(`## Properties and merge fields that are gone (${gone.length})\n\nCheck Lava, SQL, and data views that use them: ${names(gone)}.`);
-  if (added.length > 0) sections.push(`## New properties and merge fields (${added.length})\n\n${names(added)}.`);
+  const goneFields = gone.filter((entry) => !entry.place);
+  const gonePlaces = gone.filter((entry) => entry.place);
+  const addedFields = added.filter((entry) => !entry.place);
+  if (gonePlaces.length > 0) sections.push(`## Blocks and other places with Lava that are gone (${gonePlaces.length})\n\nRock ${target[0]} no longer has them, or has another block with the same name. Check the pages that use them, and their templates: ${gonePlaces.slice(0, Math.round(LIMITS.places * scale)).map((entry) => `${entry.name} (${entry.id})`).join(", ")}${gonePlaces.length > LIMITS.places * scale ? `, and ${gonePlaces.length - Math.round(LIMITS.places * scale)} more` : ""}.`);
+  if (goneFields.length > 0) sections.push(`## Properties and merge fields that are gone (${goneFields.length})\n\nCheck Lava, SQL, and data views that use them: ${names(goneFields)}.`);
+  if (addedFields.length > 0) sections.push(`## New properties and merge fields (${addedFields.length})\n\n${names(addedFields)}.`);
 
   const path = [...releases.keys()].filter(onPath);
   const status = releases.get(formatVersion(target))?.status;

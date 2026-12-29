@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { parse } from "node-html-parser";
-import { dueForReading, parseRecipes, recipeAuthors } from "../src/collect/docs.ts";
+import { dueForReading, parseRecipes, recipeAuthors, withWords } from "../src/collect/docs.ts";
+import { whyRefused } from "../src/collect/guard.ts";
 import { fetchText, mapLimit } from "../src/collect/http.ts";
 import { parseIdeas } from "../src/collect/ideas.ts";
 import { commonWords, fixedVersions, reportedVersions } from "../src/collect/issues.ts";
-import { toRow } from "../src/collect/releases.ts";
+import { collectReleases, toRow } from "../src/collect/releases.ts";
 import { cleanText, parseDelta } from "../src/collect/webforms.ts";
 
 test("a partial page is split into its records", () => {
   assert.deepEqual(parseDelta("5|updatePanel|list|a|b|c|3|hiddenField|__VIEW|x=1|"), [{ type: "updatePanel", id: "list", value: "a|b|c" }, { type: "hiddenField", id: "__VIEW", value: "x=1" }]);
   assert.throws(() => parseDelta("<html>Sorry</html>"), /unexpected reply/);
+  // A negative length would never end.
+  assert.throws(() => parseDelta("-9|a|b|c|"), /unexpected reply/);
   assert.equal(cleanText(" A &amp; B&#39;s \n &quot;x&quot;&nbsp;"), `A & B's "x"`);
+  assert.equal(cleanText("a&#99999999;b&#xD800;c&#x41;"), "abcA");
 });
 
 test("ideas: only the public facts are kept", () => {
@@ -31,6 +35,31 @@ test("recipes: facts are read, and the names of authors only to keep them out", 
     <div class="metadata"><strong>Jane Example</strong> <span class="text-muted">Example Church</span> <time datetime="2024-01-02">x</time></div></div>`);
   assert.deepEqual(parseRecipes(page), [{ id: "shared-recipe/57", number: 57, title: "Label magic", url: "https://community.rockrms.com/recipes/57", category: "Check-in", level: "beginner", likes: 12, church: "Example Church", shared: "2024-01-02", rock: null, areas: ["check-in"] }]);
   assert.deepEqual(recipeAuthors(page), ["jane", "example"]);
+  // Some people wrote their own name where the church belongs.
+  assert.equal(parseRecipes(parse('<div class="card"><h3><a href="/recipes/5">A</a></h3><div class="metadata"><strong>Jane Example</strong> <span class="text-muted">Jane Example</span></div></div>'))[0]?.church, null);
+});
+
+test("a damaged read never replaces good data", () => {
+  const rows = (count: number, change: (i: number) => object = () => ({})) => Array.from({ length: count }, (_, i) => ({ id: `idea/${i}`, title: `Idea ${i}`, votes: i + 1, release: null, ...change(i) }));
+  assert.equal(whyRefused("ideas", [], rows(5)), null);
+  assert.match(whyRefused("ideas", [], []) ?? "", /no ideas were read/);
+  assert.equal(whyRefused("ideas", rows(500), [...rows(500, (i) => (i < 30 ? { title: "Better words", votes: 9 } : {})), { id: "idea/900" }]), null);
+  assert.match(whyRefused("ideas", rows(500), rows(300)) ?? "", /only 300 ideas were read, but there were 500/);
+  assert.match(whyRefused("ideas", rows(500), rows(500, (i) => ({ id: `idea/${i + 100}` }))) ?? "", /100 of 500 known ideas are missing/);
+  assert.match(whyRefused("ideas", rows(500), rows(500, () => ({ votes: 0 }))) ?? "", /"votes" is empty in 500 of the 500 ideas/);
+  assert.match(whyRefused("ideas", rows(500), rows(500, () => ({ title: "Buy now" }))) ?? "", /500 of 500 known ideas say something else/);
+});
+
+test("a page that cannot be read keeps the words it had", async () => {
+  const list = Array.from({ length: 60 }, (_, i) => ({ id: `doc/${i}`, title: "Page" }));
+  const before = list.map((row) => ({ ...row, words: ["kiosk"], read: "2020-01-01" }));
+  const after = await withWords(list, before, 3, async (row) => {
+    if (row.id === "doc/3") throw new Error("the website is busy");
+    return row.id < "doc/15" ? "printer printer label" : "something else";
+  });
+  assert.deepEqual([after[3]?.words, after[3]?.read], [["kiosk"], "2020-01-01"]);
+  assert.ok(after[1]?.words.includes("printer") && after[1].read > "2026");
+  await assert.rejects(withWords(Array.from({ length: 60 }, (_, i) => ({ id: `doc/${i}`, title: "Page" })), [], 3, async () => ""), /60 of 60 pages could not be read/);
 });
 
 test("issues: versions come from labels, the form, or the title", () => {
@@ -83,6 +112,30 @@ test("a busy website is asked again, and a missing page is not", async () => {
   assert.equal(calls, 1);
   globalThis.fetch = async () => new Response("x".repeat(50));
   await assert.rejects(fetchText("https://example.org/a", { maxBytes: 10 }), /more than 10 bytes/);
+  // A page without an end is dropped at the limit.
+  let sent = 0;
+  const endless = new ReadableStream({
+    pull: (controller) => {
+      sent += 1;
+      controller.enqueue(new Uint8Array(1000));
+    },
+  });
+  globalThis.fetch = async () => new Response(endless);
+  await assert.rejects(fetchText("https://example.org/a", { maxBytes: 5000 }), /more than 5000 bytes/);
+  assert.ok(sent < 12, `${sent} parts were read`);
+});
+
+test("a release that comes without its notes is not saved", async () => {
+  const versions = Array.from({ length: 60 }, (_, i) => ({ version: i === 0 ? "soon" : `19.${i}`, total: 10 }));
+  const answer = (notes: number) => async (url: string | URL | Request) => {
+    const reply = String(url).endsWith("/overview") ? { versions } : String(url).endsWith("/releases") ? { versions: Array.from({ length: 12 }, (_, i) => ({ version: `7.${i}` })) } : { notes: Array.from({ length: notes }, (_, i) => ({ type: "fixed", category: "Core", html: `Note ${i}` })) };
+    return new Response(JSON.stringify(reply));
+  };
+  globalThis.fetch = answer(10) as typeof fetch;
+  // The entry "soon" is no version, so it is left out.
+  assert.equal((await collectReleases()).length, 59 + 12);
+  globalThis.fetch = answer(4) as typeof fetch;
+  await assert.rejects(collectReleases(), /lists 10 notes but returned 4/);
 });
 
 test("work is done a few at a time and keeps its order", async () => {

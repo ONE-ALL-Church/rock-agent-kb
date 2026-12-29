@@ -1,10 +1,9 @@
 /** Finds and orders records for a question. Pure functions over the prebuilt index. */
-import { AREAS } from "./areas.ts";
 import { eachPosting, findTerm, type SearchIndex } from "./index.ts";
 import { embed, likeness, type MeaningTable } from "./meaning.ts";
 import type { Facts, Kind, Trust } from "./record.ts";
 import { expand, tokenize } from "./text.ts";
-import { parseVersion, versionCovers, type Version } from "./versions.ts";
+import { compareVersions, fixState, parseVersion, versionCovers, versionIn, type Version } from "./versions.ts";
 
 /** What the service keeps in memory for every record. */
 export type Card = { id: string; kind: Kind; title: string; url: string; areas: string[]; trust: Trust; facts: Facts; was?: string[] };
@@ -18,6 +17,8 @@ export type SearchOptions = {
   area?: string | null;
   /** Prefer records that fit this Rock release. */
   version?: string | null;
+  /** Only issues and ideas in this state, such as "open". */
+  state?: string | null;
   limit?: number;
   /** The day of the build, "2026-12-29", to judge how old a record is. */
   today?: string;
@@ -68,6 +69,21 @@ const namesSubject = (query: string): boolean => query.trim().split(/\s+/).lengt
 const SYMPTOM = /\b(?:not|doesnt|isnt|arent|wont|cant|didnt|never|stopped|stuck|fail\w*|errors?|broken|blank|missing|wrong|slow\w*|times? out|timeout|nothing|disappear\w*|duplicated?|twice|crash\w*|spinner|empty|grey|off)\b|n't\b/i;
 const HOW_TO = /\b(?:how (?:do|can|to|should|would)|set ?up|setup|steps|configure|enable|build|create|need|want|way to)\b/i;
 
+/** One test for all filters, so that every way to find a record respects them. */
+export function filterFor({ kinds, area, state }: SearchOptions): { allowed: (card: Card) => boolean; filtered: boolean } {
+  const wanted = state?.trim().toLowerCase();
+  return {
+    filtered: Boolean(kinds || area || wanted),
+    allowed: (card) => (!kinds || kinds.includes(card.kind)) && (!area || card.areas.includes(area)) && (!wanted || inState(card.facts.state, wanted)),
+  };
+}
+
+/** "closed" also covers "closed as a duplicate" and "fixed", but "planned" does not cover "not planned". */
+function inState(state: string | undefined, wanted: string): boolean {
+  const own = state?.toLowerCase() ?? "";
+  return own === wanted || (own.startsWith(wanted) && /^[ ,]/.test(own.slice(wanted.length))) || (wanted === "closed" && own === "fixed");
+}
+
 const RERANK = 80;
 /** A word in no more records than this may be a typing mistake that somebody else made too. */
 const RARE = 3;
@@ -95,9 +111,12 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
     // "ContentChannelView" may only exist as three words. Its parts are searched too, so skip spelling help.
     const joined = !token.part && tokens.some((other) => other.part && other.at === token.at);
     if (own < 0 && joined) continue;
-    if (own < 0 && !/^\d/.test(token.term) && token.term.length > 3) {
-      const close = nearest(index, token.term);
-      unknown.push({ word: token.word, used: close >= 0 ? (index.terms[close] as string) : null });
+    const related = expand(token.term).map((other) => findTerm(index, other)).filter((term) => term >= 0);
+    // Capitals only, such as "OBS", are a name. A similar word would be a wrong guess.
+    const acronym = /^[a-z]{2,6}$/.test(token.word) && new RegExp(`\\b${token.word.toUpperCase()}\\b`).test(query);
+    if (own < 0 && related.length === 0 && !/^\d/.test(token.term) && (token.term.length > 3 || acronym)) {
+      const close = acronym ? -1 : nearest(index, token.term);
+      unknown.push({ word: acronym ? token.word.toUpperCase() : token.word, used: close >= 0 ? (index.terms[close] as string) : null });
       own = close;
     } else if (own >= 0 && token.term.length > 6 && (index.frequency[own] ?? 0) <= RARE) {
       // Someone's bug report has the same typing mistake. Look for the usual spelling too.
@@ -109,10 +128,7 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
       }
     }
     if (own >= 0) variants.push({ term: own, weight: 1 });
-    for (const other of expand(token.term)) {
-      const term = findTerm(index, other);
-      if (term >= 0) variants.push({ term, weight: TUNING.synonym });
-    }
+    for (const term of related) variants.push({ term, weight: TUNING.synonym });
     // A word that no record has, such as "Netflix", tells the most: the question is about something else.
     const best = own >= 0 ? idf(own) : variants.length > 0 ? Math.max(...variants.map((variant) => idf(variant.term) * variant.weight)) : Math.log(index.count) * TUNING.unknown;
     groups.push({ key: token.term, idf: token.part ? best * TUNING.part : best, variants });
@@ -143,8 +159,8 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
   }
 
   const boosts = INTENTS.filter((intent) => intent.words.test(query)).map((intent) => intent.boost);
-  const version = parseVersion(options.version ?? /\bv?(\d{2}(?:\.\d{1,2})?)\b/.exec(query)?.[1] ?? "");
-  const area = options.area ? AREAS.findIndex((entry) => entry.id === options.area) : -1;
+  const version = parseVersion(options.version ?? versionIn(query));
+  const { allowed, filtered } = filterFor(options);
   const today = yearOf(options.today);
   const symptom = SYMPTOM.test(query);
   const howTo = HOW_TO.test(query);
@@ -166,8 +182,7 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
     if (checked >= RERANK * 6 || hits.length >= RERANK) break;
     checked += 1;
     const entry = card(candidate.record);
-    if (options.kinds && !options.kinds.includes(entry.kind)) continue;
-    if (area >= 0 && !entry.areas.includes(options.area as string)) continue;
+    if (!allowed(entry)) continue;
     let score = candidate.score * KIND_WEIGHT[entry.kind] * (1 + TUNING.phrase * phrase(index, candidate.record, terms)) * (1 + TUNING.title * titleMatch(index, candidate.record, terms)) * freshness(entry, today);
     for (const boost of boosts) score *= boost[entry.kind] ?? 1;
     if (version) score *= versionFit(entry, version);
@@ -176,30 +191,52 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
     hits.push({ record: candidate.record, card: entry, score, cover: candidate.cover, like: 0 });
   }
   // Filters can hide the best words' records deep in the list, so look through all of them.
-  if ((options.kinds || area >= 0) && hits.length < limit) {
+  if (filtered && hits.length < limit) {
     for (const candidate of candidates.slice(checked)) {
       const entry = card(candidate.record);
-      if ((options.kinds && !options.kinds.includes(entry.kind)) || (area >= 0 && !entry.areas.includes(options.area as string))) continue;
+      if (!allowed(entry)) continue;
       hits.push({ record: candidate.record, card: entry, score: candidate.score * KIND_WEIGHT[entry.kind], cover: candidate.cover, like: 0 });
       if (hits.length >= RERANK) break;
     }
   }
-  if (vector && options.meaning) blend(hits, likeness(options.meaning.vectors, vector), card, options, area);
+  if (vector && options.meaning) blend(hits, likeness(options.meaning.vectors, vector), card, filtered ? allowed : null);
   hits.sort((a, b) => b.score - a.score);
   const top = spread(hits, limit, Boolean(options.kinds && options.kinds.length === 1));
   const first = top.slice(0, 3);
   const sure = vector ? Math.max(...first.map((hit) => hit.like)) + Math.max(...first.map((hit) => hit.cover)) / 2 : Math.max(...first.map((hit) => hit.cover)) * 1.6;
-  const contains = (word: string) => tokenize(word).every(({ term }) => first.some((hit) => hasTerm(index, hit.record, findTerm(index, term))));
-  const names = [...new Set(query.match(NAME) ?? [])].filter((name) => !contains(name));
-  const words = unknown.filter((entry) => entry.used === null && !names.some((name) => name.toLowerCase() === entry.word.toLowerCase())).map((entry) => entry.word);
+  const missing = (name: string) => {
+    const words = tokenize(name).filter((token) => !token.part).map(({ term }) => [term, ...expand(term)].map((word) => findTerm(index, word)));
+    // "Small Group" is Rock's own language. "Avery Design" is a name, because "Avery" is uncommon.
+    return words.some((ids) => isUncommon(index, ids)) && !first.some((hit) => hasName(index, hit.record, words));
+  };
+  const names = [...new Set(query.match(NAME) ?? [])].filter(missing);
+  const words = unknown.filter((entry) => entry.used === null && !names.some((name) => name.toLowerCase().split(/[ -]/).includes(entry.word.toLowerCase()))).map((entry) => entry.word);
   const absent = [...names, ...words];
   return { hits: top, confident: sure >= SURE && absent.length === 0, absent, unknown };
 }
 
 /** Set on the practice questions (see eval/README.md). */
 const SURE = 0.75;
-/** A capital inside a sentence marks a name: "print labels in Avery Design". */
-const NAME = /(?<=[a-z,;:'")]\s)[A-Z][a-z]{2,}\b/g;
+/** A word in more records than this is part of Rock's own language. */
+const UNCOMMON = 80;
+/** Capitals inside a sentence mark a name, of one word or several: "print labels in Avery Design". */
+const NAME = /(?<=[a-z,;:'")]\s)[A-Z][a-z]{2,}(?:[- ](?:[A-Z][a-z]+|in|out|up)\b)*/g;
+
+const isUncommon = (index: SearchIndex, ids: readonly number[]): boolean => ids.every((id) => (index.frequency[id] ?? 0) <= UNCOMMON);
+
+/** Whether a record has a name. Of several words, two must stand side by side: "Planning Center", not "planning" here and "center" there. */
+function hasName(index: SearchIndex, record: number, words: readonly number[][]): boolean {
+  const [only = []] = words;
+  if (words.length === 1) return only.some((id) => hasTerm(index, record, id));
+  const end = index.wordOffsets[record + 1] ?? 0;
+  for (let i = index.wordOffsets[record] ?? 0; i + 1 < end; i += 1) {
+    for (let w = 0; w + 1 < words.length; w += 1) {
+      const [left = [], right = []] = [words[w], words[w + 1]];
+      if (left.includes(index.words[i] ?? -1) && right.includes(index.words[i + 1] ?? -1) && (isUncommon(index, left) || isUncommon(index, right))) return true;
+    }
+  }
+  return false;
+}
 
 function hasTerm(index: SearchIndex, record: number, term: number): boolean {
   if (term < 0) return false;
@@ -218,13 +255,9 @@ export function sharedWords(index: SearchIndex, record: number, query: string): 
 }
 
 /** Adds the records closest in meaning, and mixes both scores: mostly the words, partly the meaning. */
-function blend(hits: Hit[], like: Float32Array, card: (record: number) => Card, options: SearchOptions, area: number): void {
+function blend(hits: Hit[], like: Float32Array, card: (record: number) => Card, allowed: ((card: Card) => boolean) | null): void {
   const strongest = Math.max(1e-6, ...hits.map((hit) => hit.score));
-  const near = nearestRecords(like, NEAREST, (record) => {
-    if (!options.kinds && area < 0) return true;
-    const entry = card(record);
-    return (!options.kinds || options.kinds.includes(entry.kind)) && (area < 0 || entry.areas.includes(options.area as string));
-  });
+  const near = nearestRecords(like, NEAREST, (record) => allowed === null || allowed(card(record)));
   if (near.length === 0) return;
   const high = like[near[0] as number] as number;
   const low = (like[near.at(-1) as number] as number) - 0.05;
@@ -296,14 +329,22 @@ function phrase(index: SearchIndex, record: number, groups: readonly number[][])
   return pairs / (groups.length - 1);
 }
 
-function versionFit(card: Card, version: Version): number {
+/** How well a record fits the Rock release in use. */
+export function versionFit(card: Card, version: Version): number {
   const { facts } = card;
-  const covers = (list: readonly string[] | undefined) => (list ?? []).some((text) => {
-    const parsed = parseVersion(text);
-    return parsed !== null && (versionCovers(version, parsed) || versionCovers(parsed, version));
-  });
-  if (card.kind === "issue" || card.kind === "release") return covers(facts.reported) || covers(facts.fixed) || covers(facts.version ? [facts.version] : []) ? 1.5 : 0.8;
-  return facts.rock?.length ? (covers(facts.rock) ? 1.05 : 0.92) : 1;
+  const read = (list: readonly string[] | undefined) => (list ?? []).map(parseVersion).filter((parsed): parsed is Version => parsed !== null);
+  const covers = (list: readonly Version[]) => list.some((parsed) => versionCovers(version, parsed) || versionCovers(parsed, version));
+  if (card.kind === "issue") {
+    const reported = read(facts.reported);
+    const fixed = read(facts.fixed);
+    // A whole line, "19", stands for its newest release here.
+    const own: Version = version.length > 1 ? version : [version[0] ?? 0, 999];
+    const seenBefore = reported.some((parsed) => compareVersions(parsed, own) <= 0 && (parsed[0] ?? 0) >= (own[0] ?? 0) - 2);
+    const inIt = seenBefore && !["fixed", "likely-fixed"].includes(fixState(own, fixed)) && (facts.state === "open" || fixed.length > 0);
+    return inIt ? 1.5 : covers(reported) || covers(fixed) ? 1.35 : 0.8;
+  }
+  if (card.kind === "release") return covers(read(facts.fixed)) || covers(read(facts.version ? [facts.version] : [])) ? 1.5 : 0.8;
+  return facts.rock?.length ? (covers(read(facts.rock)) ? 1.05 : 0.92) : 1;
 }
 
 /** Keeps one guide or one kind from filling the whole answer. */
@@ -337,7 +378,8 @@ export function nearest(index: SearchIndex, term: string, least = 3): number {
   for (let i = 0; i < index.terms.length; i += 1) {
     const other = index.terms[i] as string;
     if (Math.abs(other.length - term.length) > allowed || other.length < 3) continue;
-    if (other[0] !== term[0] && other[1] !== term[1]) continue;
+    // A short word with another first letter is another word: "song" is not "long".
+    if (other[0] !== term[0] && (term.length < 6 || other[1] !== term[1])) continue;
     const count = index.frequency[i] ?? 0;
     if (count < least) continue;
     const distance = editDistance(term, other, Math.min(allowed, bestDistance));

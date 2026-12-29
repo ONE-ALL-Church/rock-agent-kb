@@ -36,6 +36,8 @@ export type LavaTemplate = {
 
 export type LavaPlace = {
   id: string;
+  /** The same in every release, also when another block gets the same name: the part of Rock and the class. */
+  key: string;
   title: string;
   kind: PlaceKind;
   category: string | null;
@@ -96,6 +98,9 @@ export function findPlaces(files: readonly SourceFile[]): LavaPlace[] {
       for (const field of place.templates.flatMap((template) => template.fields)) if (field.key === key) Object.assign(field, { type: type.replace("[]", ""), list: type.endsWith("[]") });
     }
   }
+  // Two blocks in one part of Rock can have the same class name. Then the file tells them apart.
+  const uses = Map.groupBy(places, (place) => place.key);
+  for (const place of places) if ((uses.get(place.key)?.length ?? 0) > 1) place.key = `${place.key}@${place.file}`;
   return uniqueIds(places).sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
@@ -170,6 +175,7 @@ function readFile(file: SourceFile, kind: PlaceKind, known: KnownTypes): LavaPla
     const title = tidy(meta.DisplayName ?? (component ? literal(component) : null) ?? spaced(item.name.replace(/^Process(?=Send)|Transaction$|^Proces(?=Send)/g, "")));
     places.push({
       id: slug(title),
+      key: `${file.path.split("/")[0]}:${item.name}`,
       title,
       kind,
       category: tidy(meta.Category ?? meta.ActionCategory ?? "") || null,
@@ -565,7 +571,7 @@ function sharedPlaces(file: SourceFile, known: KnownTypes): LavaPlace[] {
   const templates = readTemplates(file, mask, item, methods, [], known, []);
   const fields = distinct(templates.flatMap((template) => template.fields));
   if (fields.length === 0) return [];
-  return [{ id: slug(about.title), title: about.title, kind: "shared", category: null, about: about.about, file: file.path, commands: null, templates: [{ name: "Every template", base: about.title.endsWith("workflow actions") ? "page" : null, fields, line: templates[0]?.line ?? 1 }] }];
+  return [{ id: slug(about.title), key: `shared:${file.path}`, title: about.title, kind: "shared", category: null, about: about.about, file: file.path, commands: null, templates: [{ name: "Every template", base: about.title.endsWith("workflow actions") ? "page" : null, fields, line: templates[0]?.line ?? 1 }] }];
 }
 
 /** Check-in labels hand a data object to the template, so its properties are the fields. */
@@ -575,6 +581,7 @@ function labelPlaces(file: SourceFile, known: KnownTypes): LavaPlace[] {
     const kind = spaced(item.name.replace(/LabelData$/, ""));
     return {
       id: slug(`check-in ${kind} label`),
+      key: `label:${item.name}`,
       title: `Check-in ${kind} label`,
       kind: "check-in label" as const,
       category: "Check-in",
@@ -653,12 +660,13 @@ function mergeTemplates(templates: readonly LavaTemplate[]): LavaTemplate[] {
   return result;
 }
 
-function uniqueIds(places: readonly LavaPlace[]): LavaPlace[] {
+/** Adds the kind to an id that several places share, such as group-finder-webforms and group-finder-obsidian. */
+export function uniqueIds<T extends { id: string; title: string; kind: PlaceKind; file: string }>(places: readonly T[]): T[] {
   const taken = new Map<string, number>();
-  for (const place of places) taken.set(place.id, (taken.get(place.id) ?? 0) + 1);
+  for (const place of places) taken.set(slug(place.title), (taken.get(slug(place.title)) ?? 0) + 1);
   const used = new Set<string>();
   return places.map((place) => {
-    let id = place.id;
+    let id = slug(place.title);
     if ((taken.get(id) ?? 0) > 1) {
       const suffix = place.kind === "web block" ? (place.file.startsWith("RockWeb/") ? "webforms" : "obsidian") : slug(place.kind);
       id = `${id}-${suffix}`;

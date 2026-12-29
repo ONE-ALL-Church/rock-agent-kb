@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRows } from "../build/load.ts";
 import { collectPages, collectSharedRecipes, type PageRow, type SharedRecipeRow } from "./docs.ts";
+import { whyRefused, type Row } from "./guard.ts";
 import { collectIdeas } from "./ideas.ts";
 import { collectIssues } from "./issues.ts";
 import { readRockSource, sourceKey } from "./lava/source.ts";
@@ -18,25 +19,24 @@ import { collectReleases } from "./releases.ts";
 const DATA = process.env.ROCK_KB_DATA ?? "data";
 const DAYS = join(DATA, "collected.json");
 const KEY = join(DATA, "source-key.txt");
-/** A read with fewer records than this share of the last one was cut short. */
-const LEAST_SHARE = 0.97;
+/** Sources whose next read a person has looked at and accepts, such as "ideas releases". */
+const ACCEPTED = (process.env.ROCK_KB_ACCEPT ?? "").split(/[\s,]+/);
 
-type Rows = readonly { id: string }[];
+/** The sets of records that one read gives, and what to remember once they are saved. Null means that nothing changed. */
+type Found = { sets: Record<string, readonly Row[]>; saved?: () => Promise<void> } | null;
 
-/** Each source gives one set of records, or several when one read yields several kinds. Null means that nothing changed. */
-const SOURCES: Record<string, () => Promise<Record<string, Rows> | null>> = {
-  issues: async () => ({ issues: await collectIssues(process.env.GITHUB_TOKEN ?? "") }),
-  ideas: async () => ({ ideas: await collectIdeas() }),
-  releases: async () => ({ releases: await collectReleases() }),
-  pages: async () => ({ pages: await collectPages(readRows<PageRow>(join(DATA, "pages.jsonl"))) }),
-  recipes: async () => ({ recipes: await collectSharedRecipes(readRows<SharedRecipeRow>(join(DATA, "recipes.jsonl"))) }),
+const SOURCES: Record<string, () => Promise<Found>> = {
+  issues: async () => ({ sets: { issues: await collectIssues(process.env.GITHUB_TOKEN ?? "") } }),
+  ideas: async () => ({ sets: { ideas: await collectIdeas() } }),
+  releases: async () => ({ sets: { releases: await collectReleases() } }),
+  pages: async () => ({ sets: { pages: await collectPages(readRows<PageRow>(join(DATA, "pages.jsonl"))) } }),
+  recipes: async () => ({ sets: { recipes: await collectSharedRecipes(readRows<SharedRecipeRow>(join(DATA, "recipes.jsonl"))) } }),
   source: async () => {
     // Reading five Rock releases takes a while, so do it only after a new release or a change to the reader.
     const key = sourceKey();
     if ((await readFile(KEY, "utf8").catch(() => "")) === key && readRows(join(DATA, "lava.jsonl")).length > 0) return null;
     const { places, models, words } = readRockSource(process.env.ROCK_SOURCE ?? join(tmpdir(), "rock-source"));
-    await replace(KEY, key);
-    return { lava: places, models, words };
+    return { sets: { lava: places, models, words }, saved: () => replace(KEY, key) };
   },
 };
 
@@ -51,12 +51,15 @@ async function read(name: string): Promise<string> {
   const started = Date.now();
   const found = await collect();
   if (!found) return `${name}: nothing new`;
-  for (const [set, rows] of Object.entries(found)) {
-    const before = readRows(join(DATA, `${set}.jsonl`)).length;
-    if (rows.length < before * LEAST_SHARE) throw new Error(`only ${rows.length} ${set} were read, but there were ${before}`);
+  // One row for each id: the last one, should a website list something twice.
+  const sets = Object.entries(found.sets).map(([set, rows]) => [set, [...new Map(rows.map((row) => [row.id, row])).values()]] as const);
+  for (const [set, rows] of sets) {
+    const problem = ACCEPTED.includes(name) ? null : whyRefused(set, readRows<Row>(join(DATA, `${set}.jsonl`)), rows);
+    if (problem) throw new Error(`${problem}. The last good data stays. When the change is right, accept it once with ROCK_KB_ACCEPT=${name}`);
   }
-  for (const [set, rows] of Object.entries(found)) await replace(join(DATA, `${set}.jsonl`), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
-  return `${name}: ${Object.entries(found).map(([set, rows]) => `${rows.length} ${set}`).join(", ")} in ${Math.round((Date.now() - started) / 1000)} s`;
+  for (const [set, rows] of sets) await replace(join(DATA, `${set}.jsonl`), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  await found.saved?.();
+  return `${name}: ${sets.map(([set, rows]) => `${rows.length} ${set}`).join(", ")} in ${Math.round((Date.now() - started) / 1000)} s`;
 }
 
 await mkdir(DATA, { recursive: true });

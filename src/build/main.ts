@@ -1,6 +1,6 @@
 /** Builds dist/: the search index, the record texts, and the web page. Usage: node src/build/main.ts */
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { Card } from "../core/search.ts";
@@ -8,7 +8,7 @@ import { buildIndex, encodeIndex } from "../core/index.ts";
 import { embedAll, readTable } from "../core/meaning.ts";
 import { KINDS, type KbRecord } from "../core/record.ts";
 import { compareVersionText } from "../core/versions.ts";
-import { checkRecords } from "./check.ts";
+import { checkRecords, leaveOut } from "./check.ts";
 import { changeList, lavaFacts } from "./extras.ts";
 import { buildRecords, readCollected, SITE } from "./records.ts";
 
@@ -19,14 +19,18 @@ const OUT = "dist";
 const DATA = process.env.ROCK_KB_DATA ?? "data";
 const started = Date.now();
 const data = readCollected(DATA);
-const records = buildRecords("knowledge", data).sort((a, b) => (a.id < b.id ? -1 : 1));
-const problems = checkRecords(records);
-if (problems.length > 0) {
-  for (const { id, problem } of problems.slice(0, 40)) console.error(`${id} ${problem}`);
-  console.error(`${problems.length} problem${problems.length === 1 ? "" : "s"} found. Nothing was built.`);
+const everything = buildRecords("knowledge", data);
+const problems = checkRecords(everything);
+const { out, serious } = leaveOut(problems);
+if (serious.length > 0) {
+  for (const { id, problem } of serious.slice(0, 40)) console.error(`${id} ${problem}`);
+  console.error(`${serious.length} problem${serious.length === 1 ? "" : "s"} found. Nothing was built.`);
   process.exit(1);
 }
+for (const { id, problem } of problems) console.log(`${process.env.GITHUB_ACTIONS ? "::warning title=Left out::" : "Left out: "}${id} ${problem}`);
+const records = everything.filter((record) => !out.has(record.id)).sort((a, b) => (a.id < b.id ? -1 : 1));
 
+const byId = new Map(records.map((record) => [record.id, record]));
 const cards = records.map(toCard);
 const index = encodeIndex(buildIndex(records.map((record) => ({ title: record.title, keys: record.keys ?? "", body: record.body ?? record.text }))));
 const vectors = embedAll(readTable(readFileSync("meaning/tokens.txt", "utf8"), new Uint8Array(readFileSync("meaning/table.bin")).buffer), records.map((record) => `${record.title}. ${(record.body ?? record.text).slice(0, 700)}`.replace(/\s+/g, " ")));
@@ -34,8 +38,10 @@ const cardText = cards.map((card) => JSON.stringify(card)).join("\n");
 const lava = JSON.stringify(lavaFacts(data));
 const changes = JSON.stringify(changeList(data));
 
+// The version changes with the records and with the code that serves them.
 const hash = createHash("sha256");
 for (const part of [index, cardText, vectors, lava, changes, ...records.map((record) => record.text)]) hash.update(part);
+for (const file of ["src/worker", "src/core", "site", "skill", "wrangler.jsonc", "package-lock.json"].flatMap(filesIn)) hash.update(file).update(readFileSync(file));
 const newest = (rows: readonly { version: string; product?: string }[]) => rows.filter((row) => row.product !== "mobile").map((row) => row.version).sort(compareVersionText).at(-1) ?? "";
 const days = join(DATA, "collected.json");
 const collected = existsSync(days) ? (JSON.parse(readFileSync(days, "utf8")) as Record<string, string>) : {};
@@ -66,6 +72,12 @@ writeSkill();
 
 const size = (path: string) => `${(statSync(join(OUT, path)).size / 1024 / 1024).toFixed(1)} MB`;
 console.log(`Built ${meta.version}: ${records.length} records in ${((Date.now() - started) / 1000).toFixed(1)} s. Index ${size("index.bin")}, cards ${size("cards.txt")}, vectors ${size("vectors.bin")}, download ${size("assets/download/rock-kb.jsonl.gz")}.`);
+
+/** A file, or every file in a folder, always in the same order. */
+function filesIn(path: string): string[] {
+  if (!statSync(path).isDirectory()) return [path];
+  return readdirSync(path, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith(".")).map((entry) => join(entry.parentPath, entry.name)).sort();
+}
 
 /** The skill, and the manifest that copies installed with the first command-line client use to update themselves. */
 function writeSkill(): void {
@@ -98,6 +110,9 @@ function toCard(record: KbRecord): Card {
   const { id, kind, title, url, areas, trust, facts, was } = record;
   const kept = Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined && value !== "" && !(Array.isArray(value) && value.length === 0)));
   const card = { id, kind, title, url, areas, trust, facts: kept, ...(was ? { was } : {}) };
-  // 5,000 properties share their model's address, areas, and releases.
-  return facts.type === "property" ? ({ id, kind, title, facts: { type: "property" } } as unknown as Card) : card;
+  if (facts.type !== "property") return card;
+  // 5,000 properties share their model's address, areas, and releases. Only what differs is kept.
+  const model = byId.get(id.split(".")[0] ?? "");
+  const same = JSON.stringify(facts.rock) === JSON.stringify(model?.facts.rock);
+  return { id, kind, title, ...(url === model?.url ? {} : { url }), facts: { type: "property", ...(same ? {} : { version: facts.version, rock: facts.rock }) } } as unknown as Card;
 }

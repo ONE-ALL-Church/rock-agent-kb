@@ -31,15 +31,70 @@ const FROM_VISITOR = /\bPageParameter\b|\bQueryString\b|\bRawBody\b|\bBody\.|\bC
 
 type Token = { kind: "output" | "tag" | "shortcode"; name: string; rest: string; at: number; restAt: number; end: number };
 
-export function checkLava(template: string, facts: LavaFacts, place?: Place, extra: readonly string[] = []): Finding[] {
+/** Anybody can send a template, so the work is limited: this many findings, and this many spelling suggestions. */
+const MOST_FINDINGS = 200;
+const MOST_SUGGESTIONS = 60;
+
+/** What one Rock release has, and which other releases have the rest. */
+type View = Pick<LavaFacts, "filters" | "tags" | "models"> & { elsewhere: ReadonlyMap<string, readonly string[]> };
+const views = new WeakMap<LavaFacts, Map<string, View>>();
+
+function viewOf(facts: LavaFacts, release: string): View {
+  const known = views.get(facts) ?? new Map<string, View>();
+  views.set(facts, known);
+  const ready = known.get(release);
+  if (ready) return ready;
+  const elsewhere = new Map<string, readonly string[]>();
+  const has = (name: string, list: readonly string[] | undefined) => {
+    if (!release || !list || list.includes(release)) return true;
+    elsewhere.set(name, list);
+    return false;
+  };
+  const view: View = {
+    filters: Object.fromEntries(Object.entries(facts.filters).filter(([key, entry]) => has(`filter ${key}`, entry[3]))),
+    tags: Object.fromEntries(Object.entries(facts.tags).filter(([key, entry]) => has(`tag ${key}`, entry.in))),
+    models: Object.fromEntries(Object.entries(facts.models).map(([name, model]) => [name, model.in ? { hidden: model.hidden, lava: Object.fromEntries(Object.entries(model.lava).filter(([key]) => has(`${name}.${key}`, model.in?.[key]))) } : model])),
+    elsewhere,
+  };
+  known.set(release, view);
+  return view;
+}
+
+/** A value that the table itself has. "constructor" is not one. */
+const own = <T>(table: Record<string, T>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
+
+export function checkLava(template: string, facts: LavaFacts, place?: Place, extra: readonly string[] = [], release = ""): Finding[] {
+  const view = viewOf(facts, release);
   const findings: Finding[] = [];
   const seen = new Set<string>();
-  const lineOf = (at: number) => template.slice(0, at).split("\n").length;
+  const lineStarts = [0];
+  for (let at = template.indexOf("\n"); at >= 0; at = template.indexOf("\n", at + 1)) lineStarts.push(at + 1);
+  const lineOf = (at: number) => {
+    let low = 0;
+    let high = lineStarts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if ((lineStarts[middle] as number) <= at) low = middle;
+      else high = middle - 1;
+    }
+    return low + 1;
+  };
   const add = (level: Finding["level"], at: number, message: string) => {
     const line = lineOf(at);
-    if (seen.has(`${line} ${message}`)) return;
+    if (findings.length >= MOST_FINDINGS || seen.has(`${line} ${message}`)) return;
     seen.add(`${line} ${message}`);
     findings.push({ level, line, message });
+  };
+  let suggestions = 0;
+  const suggest = (name: string, names: Iterable<string>): string => {
+    suggestions += 1;
+    const close = suggestions > MOST_SUGGESTIONS ? null : nearestName(name, names);
+    return close ? ` Did you mean \`${close}\`?` : "";
+  };
+  /** " Rock 21.0 has it." when only other releases do. */
+  const others = (key: string): string => {
+    const list = view.elsewhere.get(key);
+    return list ? ` It is in Rock ${list.join(", ")}, but not in ${release}.` : "";
   };
   const text = blankUnread(template);
   const { tokens, leftover } = tokenize(text);
@@ -47,10 +102,15 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
 
   // ---- names that exist here
   const given = new Map<string, string>();
+  const notHere = new Map<string, string[]>();
   const give = (key: string, type: string) => given.set(key, given.has(key) && given.get(key) !== type ? "" : type);
   if (place) {
     for (const entry of place.templates) {
-      for (const [key, type] of Object.entries(entry.fields)) give(key, type);
+      for (const [key, type] of Object.entries(entry.fields)) {
+        const only = entry.in?.[key];
+        if (!release || !only || only.includes(release)) give(key, type);
+        else notHere.set(key, only);
+      }
       for (const key of facts.shared[entry.base ?? ""] ?? []) if (!given.has(key)) give(key, "");
     }
     for (const [key, type] of [["CurrentPerson", "Person"], ["Person", "Person"], ["Workflow", "Workflow"], ["Activity", "WorkflowActivity"], ["Action", "WorkflowAction"]] as const) if (given.get(key) === "") given.set(key, type);
@@ -68,8 +128,8 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
     return type;
   };
   /** A field can hold one of two models: "FinancialTransaction or FinancialScheduledTransaction". */
-  const modelsOf = (type: string) => type.split(" or ").flatMap((name) => facts.models[name] ?? []);
-  const memberOf = (type: string, part: string) => modelsOf(type).map((model) => model.lava[part]).find((found) => found !== undefined);
+  const modelsOf = (type: string) => type.split(" or ").flatMap((name) => own(view.models, name) ?? []);
+  const memberOf = (type: string, part: string) => modelsOf(type).map((model) => own(model.lava, part)).find((found) => found !== undefined);
   const make = (name: string, type: string) => {
     // Two different types in two branches: say nothing about its properties.
     if (name) made.set(name, made.has(name) && made.get(name) !== type ? "" : type);
@@ -78,9 +138,9 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
   // ---- expressions
   const uses: { path: string; at: number; type: string | undefined }[] = [];
   const readNames = (code: string, at: number) => {
-    for (const match of maskStrings(code).matchAll(/(?<![\w.'"-])([A-Za-z_][\w-]*(?:\.[A-Za-z_]\w*|\[[^\]]*\])*)(?!\s*:)(?![\w(])/g)) {
+    for (const match of maskStrings(code).matchAll(/(?<![\w.'"-])([A-Za-z_][\w-]{0,80}(?:\.[A-Za-z_]\w{0,80}|\[[^\]]{0,120}\]){0,12})(?!\s{0,20}:)(?![\w(])/g)) {
       const path = match[1] ?? "";
-      if (/\|\s*$/.test(code.slice(0, match.index))) continue;
+      if (/\|\s*$/.test(code.slice(Math.max(0, match.index - 40), match.index))) continue;
       uses.push({ path, at: at + match.index, type: typeNow(path.replace(/[.[].*$/, "")) });
     }
   };
@@ -89,23 +149,41 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
     for (const match of masked.matchAll(/\|\s*([A-Za-z_]\w*)\s*(:?)/g)) {
       const name = match[1] ?? "";
       const position = at + match.index;
-      const known = facts.filters[name.toLowerCase()];
+      const from = match.index + match[0].length;
+      const next = masked.indexOf("|", from);
+      const to = next < 0 ? masked.length : next;
+      const known = own(view.filters, name.toLowerCase());
       if (!known) {
-        const close = nearestName(name.replace(/_/g, ""), Object.values(facts.filters).map((entry) => entry[0]));
-        add("error", position, `There is no \`${name}\` filter, so Rock skips it and leaves the value unchanged.${close ? ` Did you mean \`${close}\`?` : ""}`);
+        const elsewhere = others(`filter ${name.toLowerCase()}`);
+        add("error", position, `There is no \`${name}\` filter, so Rock skips it and leaves the value unchanged.${elsewhere || suggest(name.replace(/_/g, ""), Object.values(view.filters).map((entry) => entry[0]))}`);
         continue;
       }
       if (known[0] !== name) {
         add("error", position, `Write \`${known[0]}\`, not \`${name}\`. Filter names are case-sensitive, and Rock skips an unknown filter without an error.`);
         continue;
       }
-      const inputs = match[2] ? countInputs(masked.slice(match.index + match[0].length).split("|")[0] ?? "", code.slice(match.index + match[0].length)) : 0;
+      // Quoted text is masked with spaces, so look at the original right after the name.
+      if (!match[2] && code.slice(masked.indexOf(name, match.index) + name.length, to).trim() !== "") {
+        add("error", position, `\`${name}\` has an input but no colon, so the template fails. Write \`| ${name}:...\`.`);
+        continue;
+      }
+      const inputs = match[2] ? countInputs(masked.slice(from, to), code.slice(from, to)) : 0;
       if (inputs < known[1]) add("warning", position, `\`${name}\` needs ${count(known[1], "input")}, but has ${inputs}.`);
       else if (inputs > known[2]) add("warning", position, `\`${name}\` takes ${known[2] === 0 ? "no input" : `at most ${count(known[2], "input")}`}, but has ${inputs}.`);
     }
   };
+  /** Things that stop the whole template, in a value or a condition. */
+  const readSyntax = (code: string, at: number) => {
+    const masked = maskStrings(code);
+    if (/['"]/.test(masked)) add("error", at + masked.search(/['"]/), "A quote is opened but not closed, so the template fails.");
+    const end = masked.indexOf("|");
+    const value = end < 0 ? masked : masked.slice(0, end);
+    const sum = /[\w\])]\s*([+*/])\s*[\w(]|[\w\])]\s+(-)\s+[\w(]/.exec(value);
+    if (sum) add("error", at + sum.index, `Lava has no \`${sum[1] ?? sum[2]}\`, so the template fails. Use a filter: \`| Plus:\`, \`| Minus:\`, \`| Times:\`, \`| DividedBy:\`, or \`| Append:\` for text.`);
+  };
   const read = (code: string, at: number) => {
     if (/[‘’“”]/.test(code)) add("error", at + code.search(/[‘’“”]/), "Curly quotes do not work in Lava. Use straight quotes.");
+    readSyntax(code, at);
     readFilters(code, at);
     readNames(code, at);
   };
@@ -113,9 +191,12 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
   const readCondition = (name: string, code: string, at: number) => {
     const masked = maskStrings(code);
     if (/(?<!\|)\|(?!\|)/.test(masked)) add("error", at, `\`${name}\` cannot use a filter. Put the value in a variable with \`assign\` first.`);
+    if (/['"]/.test(masked)) add("error", at + masked.search(/['"]/), "A quote is opened but not closed, so the template fails.");
     if (/&&|\|\|/.test(masked)) add("error", at, "Write `and` or `or`, not `&&` or `||`.");
+    if (/(?<![\w.])not\s+\w/.test(masked)) add("error", at, "Lava has no `not`, so the template fails. Use `unless`, or compare with `== false`.");
+    if (/\b(?:or|and)\s+(?:'[^']*'|"[^"]*")\s*(?:$|(?:or|and)\b)/.test(code)) add("warning", at, "A text on its own after `or` or `and` is always true. Repeat the comparison: `a == 'x' or a == 'y'`.");
     if (/(?<![=!<>])=(?!=)/.test(masked)) add("error", at, "Compare with `==`, not `=`.");
-    for (const match of code.matchAll(/([A-Za-z_]\w*(?:\.\w+)+)\s*(==|!=)\s*(empty\b|''|"")/g)) {
+    for (const match of [...code.matchAll(/([A-Za-z_]\w{0,80}(?:\.\w{1,80}){1,12})\s{0,20}(==|!=)\s{0,20}(empty\b|''|"")/g)].slice(0, 40)) {
       // Only for a property that exists and is not a list: an empty list does equal `empty`.
       const [, path = "", operator = "", word = ""] = match;
       const parts = path.split(".");
@@ -130,9 +211,10 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
   };
 
   // ---- the template from top to bottom
-  const stack: { name: string; at: number }[] = [];
+  const stack: { name: string; at: number; token?: Token }[] = [];
   const commands = new Map<string, number>();
-  const entities = new Map(Object.keys(facts.models).map((name) => [name.toLowerCase(), name]));
+  const entities = new Map(Object.keys(view.models).map((name) => [name.toLowerCase(), name]));
+  const ends = new Set(tokens.filter((token) => /^end\w/i.test(token.name)).map((token) => token.name.toLowerCase().slice(3)));
   entities.set("business", "Person");
   for (const token of tokens) {
     const { name, rest, at, restAt } = token;
@@ -145,7 +227,7 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
     }
     if (token.kind === "shortcode") {
       const base = name.replace(/^end/, "");
-      if (base && !facts.tags[base] && !name.startsWith("end")) add("note", at, `\`${name}\` is a shortcode from Rock's database. If it does not exist or is not active on your system, the whole template fails.`);
+      if (base && !own(view.tags, base.toLowerCase()) && !name.startsWith("end")) add("note", at, `\`${name}\` is a shortcode from Rock's database. If it does not exist or is not active on your system, the whole template fails.`);
       for (const value of rest.matchAll(/\{\{([\s\S]*?)\}\}/g)) read(value[1] ?? "", restAt + value.index + 2);
       // A shortcode can give its own variables to the text inside it.
       open = true;
@@ -160,7 +242,7 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
       closeBlock(lower.slice(3), at);
       continue;
     }
-    if (lower in LANGUAGE) {
+    if (Object.hasOwn(LANGUAGE, lower)) {
       if (lower !== name) {
         add("error", at, `Write \`${lower}\`, not \`${name}\`. Tag names are lower case.`);
       }
@@ -174,6 +256,12 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
 
   function closeBlock(name: string, at: number): void {
     const last = stack.at(-1);
+    if (name === "sql") {
+      // Only the outermost block, so that every part of the template is read once.
+      const outer = stack.findIndex((entry) => entry.name === "sql");
+      const opened = stack[outer];
+      if (opened?.token && outer === stack.map((entry) => entry.name).lastIndexOf("sql")) checkSql(opened.token, at);
+    }
     if (last?.name === name) stack.pop();
     else if (stack.some((entry) => entry.name === name)) {
       add("error", at, `\`end${name}\` comes before the end of \`${last?.name}\` from line ${lineOf(last?.at ?? 0)}.`);
@@ -210,7 +298,7 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
       make(target ?? rest.replace(/[^\w-]/g, ""), "");
     } else if (name === "increment" || name === "decrement") make(rest.trim(), "");
     else if (name === "for") {
-      const loop = /^\s*([A-Za-z_][\w-]*)\s+in\s+([\s\S]+)$/.exec(rest);
+      const loop = /^\s*([A-Za-z_][\w-]*)\s+in\s+(\S[\s\S]*)$/.exec(rest);
       if (!loop) {
         add("error", at, "`for` needs the form `for item in list`.");
         return;
@@ -221,6 +309,8 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
         add("error", at, "`for` cannot use a filter. Put the list in a variable with `assign` first.");
         readFilters(list, listAt);
       }
+      if (/^[\w.]+\s*\.\.\s*[\w.]+/.test(list)) add("error", at, "A range needs brackets, or the template fails: `for i in (1..5)`.");
+      if (/['"]/.test(maskStrings(list))) add("error", at, "A quote is opened but not closed, so the template fails.");
       readNames(list, listAt);
       const path = /^([A-Za-z_]\w*(?:\.\w+)*)/.exec(list)?.[1] ?? "";
       const type = typeOf(path);
@@ -235,7 +325,7 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
 
   function readCommand(token: Token, lower: string): void {
     const { name, rest, at, restAt } = token;
-    const known = facts.tags[lower];
+    const known = own(view.tags, lower);
     const parts = /^(modify|delete)?(\w+)$/.exec(lower);
     const plain = entities.get(lower);
     const model = plain ?? entities.get(parts?.[2] ?? "");
@@ -246,16 +336,16 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
         add("note", at, `\`${name}\` looks like the entity of a plugin. If the plugin is not installed, the whole template fails.`);
         stack.push({ name: lower, at });
       } else {
-        const close = nearestName(lower, [...Object.keys(facts.tags), ...Object.keys(LANGUAGE), ...entities.keys()]);
-        add("error", at, `There is no \`${name}\` tag or command, so the whole template fails.${close ? ` Did you mean \`${close}\`?` : ""}`);
+        const elsewhere = others(`tag ${lower}`);
+        add("error", at, `There is no \`${name}\` tag or command, so the whole template fails.${elsewhere || suggest(lower, [...Object.keys(view.tags), ...Object.keys(LANGUAGE), ...entities.keys()])}`);
         // Its end tag, if there is one, is part of the same mistake.
-        if (new RegExp(`\\{%-?\\s*end${lower}\\b`, "i").test(text.slice(token.end))) stack.push({ name: lower, at });
+        if (ends.has(lower)) stack.push({ name: lower, at });
       }
       open = true;
       return;
     }
     if (lower !== name) add("error", at, `Write \`${lower}\`, not \`${name}\`. Tag names are lower case.`);
-    if (known?.kind !== "tag") stack.push({ name: lower, at });
+    if (known?.kind !== "tag") stack.push({ name: lower, at, token });
     const permission = known?.permission ?? (model ? (change === "modify" ? "RockEntityModify" : change === "delete" ? "RockEntityDelete" : "RockEntity") : undefined);
     if (permission && !commands.has(permission)) commands.set(permission, at);
     for (const value of rest.matchAll(/\{\{([\s\S]*?)\}\}/g)) read(value[1] ?? "", restAt + value.index + 2);
@@ -275,15 +365,13 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
         if (stack.slice(0, -1).some((entry) => entry.name === "for")) add("note", at, `\`${lower}\` runs a query for every item of the loop. One query before the loop is faster.`);
       }
       if (/securityenabled\s*:\s*'false'/i.test(rest)) add("warning", at, `\`${lower}\` runs with securityenabled:'false', so Rock does not check who may see ${change ? "or change " : ""}these records.`);
-    } else for (const [key, type] of Object.entries(CREATED[lower] ?? {})) make(setting(key === "results" ? (lower === "search" ? "iterator" : "return") : "") || key, type);
+    } else for (const [key, type] of Object.entries(own(CREATED, lower) ?? {})) make(setting(key === "results" ? (lower === "search" ? "iterator" : "return") : "") || key, type);
 
-    if (lower === "sql") checkSql(token);
     if (lower === "jsonproperty" || lower === "httpresponse") open = true;
   }
 
-  function checkSql({ rest, end }: Token): void {
-    const close = text.slice(end).search(/\{%-?\s*endsql\s*-?%\}|^\s*endsql\s*$/m);
-    const sql = text.slice(end, close < 0 ? undefined : end + close);
+  function checkSql({ rest, end }: Token, to: number): void {
+    const sql = text.slice(end, to);
     for (const value of sql.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
       const code = value[1] ?? "";
       if (FROM_VISITOR.test(code) && !SAFE_IN_SQL.test(code)) add("error", end + value.index, "A value from a visitor goes into SQL unchecked. Pass it as a parameter, such as `{% sql name:'{{ value }}' %}` with `@name` in the query, or add `| SanitizeSql` or `| AsInteger`.");
@@ -292,16 +380,17 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
   }
 
   // ---- every name that was used
-  const names = () => [...given.keys(), ...made.keys()];
+  const byLower = new Map([...given.keys(), ...made.keys()].map((name) => [name.toLowerCase(), name]));
   for (const { path, at, type } of uses) {
     const parts = path.replace(/\[[^\]]*\]/g, "[]").split(/\.|(?=\[)/);
     const root = parts[0] ?? "";
     if (KEYWORDS.has(root.toLowerCase()) || /^[^|]*\|\s*Debug\b/.test(template.slice(at, at + 40))) continue;
     if (!made.has(root) && !given.has(root)) {
       if (!place || open) continue;
-      const same = names().find((name) => name.toLowerCase() === root.toLowerCase());
-      const close = same ?? nearestName(root, names());
-      add(close ? "error" : "warning", at, `\`${root}\` is not a merge field here, and the template does not create it.${close ? ` Did you mean \`${close}\`?${same ? " Names are case-sensitive." : ""}` : ""}`);
+      const only = notHere.get(root);
+      const same = byLower.get(root.toLowerCase());
+      const hint = only ? ` It is there in Rock ${only.join(", ")}, but not in ${release}.` : same ? ` Did you mean \`${same}\`? Names are case-sensitive.` : suggest(root, byLower.values());
+      add(hint ? "error" : "warning", at, `\`${root}\` is not a merge field here, and the template does not create it.${hint}`);
       continue;
     }
     let current = type ?? "";
@@ -312,10 +401,11 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
       const next = memberOf(current, part);
       if (next === undefined) {
         const keys = models.flatMap((model) => Object.keys(model.lava));
+        const elsewhere = others(`${current}.${part}`);
         const same = keys.find((key) => key.toLowerCase() === part.toLowerCase());
-        const close = same ?? nearestName(part, keys);
+        const hint = elsewhere || (same ? ` Did you mean \`${same}\`? Names are case-sensitive.` : suggest(part, keys));
         if (models.some((model) => model.hidden.includes(part))) add("error", at, `Lava cannot read \`${current}.${part}\`, so it is always empty.`);
-        else add(close ? "error" : "warning", at, `\`${current}\` has no \`${part}\` property in Lava.${close ? ` Did you mean \`${close}\`?${same ? " Names are case-sensitive." : ""}` : ` If it is an attribute, use \`| Attribute:'${part}'\`.`}`);
+        else add(hint ? "error" : "warning", at, `\`${current}\` has no \`${part}\` property in Lava.${hint || ` If it is an attribute, use \`| Attribute:'${part}'\`.`}`);
         break;
       }
       current = next;
@@ -334,38 +424,86 @@ const blank = (match: string) => match.replace(/[^\n]/g, " ");
 const maskStrings = (code: string) => code.replace(/'[^']*'|"[^"]*"/g, (match) => " ".repeat(match.length));
 const count = (number: number, word: string) => `${number} ${word}${number === 1 ? "" : "s"}`;
 
-/** Removes comments and raw text, which Rock does not run. */
+/**
+ * Removes comments and raw text, which Rock does not run. Like Rock, it leaves
+ * marks inside quotes alone. Everything is read once, also in a hostile template.
+ */
 function blankUnread(template: string): string {
-  return template
-    .replace(/(\{%-?\s*comment\s*-?%\})([\s\S]*?)(\{%-?\s*endcomment\s*-?%\})/g, (_, start: string, middle: string, end: string) => start + blank(middle) + end)
-    .replace(/(\{%-?\s*raw\s*-?%\})([\s\S]*?)(\{%-?\s*endraw\s*-?%\})/g, (_, start: string, middle: string, end: string) => start + blank(middle) + end)
-    .replace(/\/-[\s\S]*?-\//g, blank)
-    .replace(/(^|\s)\/\/-.*$/gm, blank);
+  const out: string[] = [];
+  const missing = new Set<string>();
+  const start = /\{%-?\s{0,20}(raw|comment)\s{0,20}-?%\}|\/-|\/\/-|['"]/g;
+  let done = 0;
+  for (let match = start.exec(template); match; match = start.exec(template)) {
+    const from = match.index;
+    const mark = match[0];
+    const after = from + mark.length;
+    let to = -1;
+    let keep = 0;
+    if (match[1]) {
+      const end = new RegExp(`\\{%-?\\s{0,20}end${match[1]}\\s{0,20}-?%\\}`, "g");
+      end.lastIndex = after;
+      const found = missing.has(match[1]) ? null : end.exec(template);
+      if (found) {
+        out.push(template.slice(done, after), blank(template.slice(after, found.index)), found[0]);
+        done = start.lastIndex = found.index + found[0].length;
+      } else missing.add(match[1]);
+      continue;
+    }
+    if (mark === "/-") to = missing.has(mark) ? -1 : template.indexOf("-/", after);
+    else if (mark === "//-") to = template.indexOf("\n", after) < 0 ? template.length : template.indexOf("\n", after);
+    else {
+      // Rock's own rule: a quote of either kind ends at the next quote of either kind.
+      const single = template.indexOf("'", after);
+      const double = template.indexOf('"', after);
+      const end = single < 0 ? double : double < 0 ? single : Math.min(single, double);
+      if (end < 0) break;
+      start.lastIndex = end + 1;
+      continue;
+    }
+    if (to < 0) {
+      missing.add(mark);
+      continue;
+    }
+    keep = mark === "/-" ? to + 2 : to;
+    out.push(template.slice(done, from), blank(template.slice(from, keep)));
+    done = start.lastIndex = keep;
+  }
+  out.push(template.slice(done));
+  return out.join("");
 }
 
-const PIECES = /\{\{-?([\s\S]*?)-?\}\}|\{%-?([\s\S]*?)-?%\}|\{\[-?([\s\S]*?)-?\]\}/g;
+const CLOSERS: Record<string, [string, Token["kind"]]> = { "{{": ["}}", "output"], "{%": ["%}", "tag"], "{[": ["]}", "shortcode"] };
 
 function tokenize(text: string): { tokens: Token[]; leftover: number[] } {
   const tokens: Token[] = [];
-  let rest = text;
-  for (const match of text.matchAll(PIECES)) {
+  const leftover: number[] = [];
+  const missing = new Set<string>();
+  const opener = /\{[{%[]/g;
+  for (let match = opener.exec(text); match; match = opener.exec(text)) {
     const at = match.index;
-    const end = at + match[0].length;
-    rest = rest.slice(0, at) + blank(match[0]) + rest.slice(end);
-    const code = match[1] ?? match[2] ?? match[3] ?? "";
-    const codeAt = at + match[0].indexOf(code, 2);
-    if (match[1] !== undefined) tokens.push({ kind: "output", name: "", rest: code, at, restAt: codeAt, end });
+    const [closer, kind] = CLOSERS[match[0]] as [string, Token["kind"]];
+    const close = missing.has(closer) ? -1 : text.indexOf(closer, at + 2);
+    if (close < 0) {
+      missing.add(closer);
+      // "{[" can also start a list in a script.
+      if (kind !== "shortcode") leftover.push(at);
+      continue;
+    }
+    const end = close + 2;
+    const from = at + 2 + (text[at + 2] === "-" ? 1 : 0);
+    const code = text.slice(from, text[close - 1] === "-" && close - 1 >= from ? close - 1 : close);
+    if (kind === "output") tokens.push({ kind, name: "", rest: code, at, restAt: from, end });
     else {
-      const name = /^\s*([\w]+)/.exec(code)?.[1] ?? "";
-      const nameEnd = code.indexOf(name) + name.length;
-      const token: Token = { kind: match[2] !== undefined ? "tag" : "shortcode", name, rest: code.slice(nameEnd), at, restAt: codeAt + nameEnd, end };
-      // Not a shortcode: "{[" can also start a list in a script.
-      if (token.kind === "shortcode" && !name) continue;
-      if (token.kind === "tag" && /^(?:lava|liquid)$/.test(name)) tokens.push(...lineTags(token.rest, token.restAt));
+      const name = /^\s*(\w+)/.exec(code)?.[1] ?? "";
+      if (kind === "shortcode" && !name) continue;
+      const nameEnd = name ? code.indexOf(name) + name.length : 0;
+      const token: Token = { kind, name, rest: code.slice(nameEnd), at, restAt: from + nameEnd, end };
+      if (kind === "tag" && /^(?:lava|liquid)$/.test(name)) tokens.push(...lineTags(token.rest, token.restAt));
       else tokens.push(token);
     }
+    opener.lastIndex = end;
   }
-  return { tokens, leftover: [...rest.matchAll(/\{\{|\{%/g)].map((match) => match.index) };
+  return { tokens, leftover: leftover.slice(0, 20) };
 }
 
 /** Inside `{% lava %}` every line is a tag without its own marks. */

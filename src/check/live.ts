@@ -48,7 +48,8 @@ const CHECKS: Record<string, () => Promise<void>> = {
   "finds a guide": async () => has(await tool("kb_search", { query: "How do I write my own Lava shortcode?" }), /shortcode/i),
   "finds a bug by its number": async () => has(await tool("kb_fetch", { ids: ["issue 6919"] }), /id: issue\/6919/),
   "knows the data model": async () => has(await tool("kb_fetch", { ids: ["Group.Members"] }), /GroupMember/),
-  "is not sure about cooking": async () => has(await tool("kb_search", { query: "best sourdough starter recipe" }), /^No clear answer/),
+  // Only reviewed kinds, so that nobody can break this check with the title of an issue.
+  "is not sure about cooking": async () => has(await tool("kb_search", { query: "best sourdough starter recipe", kinds: ["guide", "fact"] }), /^No clear answer/),
   "lists Lava fields": async () => has(await tool("kb_lava_fields", { place: "Content Channel View" }), /`Items`/),
   "checks a template": async () => has(await tool("kb_lava_check", { template: "{{ 'Now' | date:'d' }}" }), /Write `Date`/),
   "reports an upgrade": async () => has(await tool("kb_upgrade", { from: "18.4" }), /Check before you upgrade/),

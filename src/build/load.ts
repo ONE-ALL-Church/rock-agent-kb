@@ -19,11 +19,12 @@ export function readPages(folder: string): Page[] {
     });
 }
 
-export function readRows<T>(path: string): T[] {
+/** One JSON object per line. `change` can put right each value, as JSON.parse allows. */
+export function readRows<T>(path: string, change?: (key: string, value: unknown) => unknown): T[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, "utf8").split("\n").filter(Boolean).map((line, i) => {
     try {
-      return JSON.parse(line) as T;
+      return JSON.parse(line, change) as T;
     } catch {
       throw new Error(`${path} line ${i + 1} is not JSON`);
     }

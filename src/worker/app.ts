@@ -1,13 +1,16 @@
 /** The whole service: MCP, a plain web API, record pages, and the website. */
+import { callerKey, readBody } from "./body.ts";
 import { GONE, oldAddress, safeDecode, tidyArguments } from "./compat.ts";
 import { countCall, saveFeedback, type Env } from "./storage.ts";
 import { handleMcp } from "./mcp.ts";
 import { messagePage, recordMarkdown, recordPage } from "./pages.ts";
+import { visibleText } from "../core/text.ts";
 import { Store, type Parts } from "./store.ts";
 import { TOOLS, type Answer, type Tool } from "./tools.ts";
 
 const SITE = "https://rock-agent-kb.oneandall.church";
-const LONGEST_BODY = 256 * 1024;
+/** Text from outside goes into a log only in short and visible form. */
+const forLog = (value: unknown): string => visibleText(value instanceof Error ? (value.stack ?? value.message) : String(value)).slice(0, 600);
 
 type Context = { env: Env; store: Store };
 
@@ -24,29 +27,33 @@ export function createApp(parts: Parts): App {
         return withHeaders(await route(request, url, { env, store }));
       } catch (error) {
         // The address can hold a question, so only its first part is logged.
-        console.error("request failed", url.pathname.split("/").slice(0, 2).join("/"), error instanceof Error ? error.stack : String(error));
+        console.error("request failed", url.pathname.split("/").slice(0, 2).join("/").slice(0, 40), forLog(error));
         return withHeaders(json({ error: "Something went wrong here. Try again in a moment." }, 500));
       }
     },
   };
 }
 
+const TOO_MANY = "Too many requests. Wait a minute, then go on more slowly.";
+
+async function allowed(request: Request, env: Env): Promise<boolean> {
+  return !env.LIMIT || (await env.LIMIT.limit({ key: callerKey(request) })).success;
+}
+
 async function route(request: Request, url: URL, context: Context): Promise<Response> {
   const { env, store } = context;
   const path = url.pathname.replace(/(.)\/$/, "$1");
   if (request.method === "OPTIONS") return new Response(null, { status: 204 });
-  if (path === "/health") return health(store);
   if (path.startsWith("/_data")) return notFound(request);
 
-  const answers = /^\/(?:mcp|api|r)(?:\/|$)/.test(path) || oldAddress(url) !== null;
-  if (answers && env.LIMIT && !(await env.LIMIT.limit({ key: request.headers.get("cf-connecting-ip") ?? "unknown" })).success) {
-    return json({ error: "Too many requests. Wait a minute, then go on more slowly." }, 429, { "retry-after": "60" });
-  }
+  const answers = /^\/(?:mcp|api|r|health)(?:\/|$)/.test(path) || oldAddress(url) !== null;
+  if (answers && !(await allowed(request, env))) return json({ error: TOO_MANY }, 429, { "retry-after": "60" });
+  if (path === "/health") return health(store);
 
   if (path === "/mcp" || path === "/mcp/codemode" || path === "/mcp/code" || path === "/mcp/chatgpt") {
     if (request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html")) return Response.redirect(`${url.origin}/#connect`, 302);
     const endpoint = path === "/mcp/chatgpt" ? "plain" : "standard";
-    return handleMcp(request, endpoint, store.meta.version, runner(request, context, endpoint === "plain" ? "chatgpt" : "mcp"), (error) => console.error("mcp", error.message));
+    return handleMcp(request, endpoint, store.meta.version, runner(request, context, endpoint === "plain" ? "chatgpt" : "mcp"), (error) => console.error("mcp", forLog(error.message).slice(0, 200)));
   }
   if (path === "/status" || path === "/api/status") return json(store.meta, 200, { "cache-control": "public, max-age=300" });
   if (path.startsWith("/api/")) return api(request, url, path.slice(5), context);
@@ -69,15 +76,19 @@ async function route(request: Request, url: URL, context: Context): Promise<Resp
 
 /** Runs a tool, counts the call, and turns a failure into a clear answer. */
 function runner(request: Request, { env, store }: Context, surface: string) {
+  let calls = 0;
   return async (tool: Tool, args: Record<string, unknown>): Promise<Answer> => {
+    // The request itself was counted. One MCP message can hold several calls, and each of them counts.
+    calls += 1;
+    if (calls > 1 && !(await allowed(request, env))) return { text: TOO_MANY, found: 0, failed: true };
     const parsed = tool.input.safeParse(args);
     let answer: Answer;
     if (!parsed.success) answer = { text: `${tool.name}: ${parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).join("; ")}`, found: 0, failed: true };
     else {
       try {
-        answer = await tool.run(parsed.data, { store, saveFeedback: (row) => saveFeedback(env, request, row, store.meta.version) });
+        answer = await tool.run(parsed.data, { store, saveFeedback: (row) => saveFeedback(env, callerKey(request), row, store.meta.version) });
       } catch (error) {
-        console.error("tool failed", tool.name, error instanceof Error ? error.stack : String(error));
+        console.error("tool failed", tool.name, forLog(error));
         answer = { text: "Something went wrong here. Try again in a moment.", found: 0, failed: true };
       }
     }
@@ -92,8 +103,8 @@ async function api(request: Request, url: URL, name: string, context: Context): 
   if (!tool) return json({ error: `There is no /api/${name}. There are: ${TOOLS.map((entry) => `/api/${entry.name.slice(3).replace(/_/g, "-")}`).join(", ")}, /api/status.` }, 404);
   let given: Record<string, unknown> = Object.fromEntries(url.searchParams);
   if (request.method === "POST") {
-    const body = await request.text();
-    if (body.length > LONGEST_BODY) return json({ error: "The request is too large." }, 413);
+    const body = await readBody(request);
+    if (body === null) return json({ error: "The request is too large." }, 413);
     if ((request.headers.get("content-type") ?? "").includes("json")) {
       try {
         given = { ...given, ...(JSON.parse(body) as Record<string, unknown>) };
@@ -106,7 +117,7 @@ async function api(request: Request, url: URL, name: string, context: Context): 
 
   const answer = await runner(request, context, "api")(tool, tidyArguments(tool.name, given));
   const accept = request.headers.get("accept") ?? "";
-  const cache: Record<string, string> = tool.readOnly && request.method !== "POST" && !answer.failed ? { "cache-control": "public, max-age=300" } : { "cache-control": "no-store" };
+  const cache: Record<string, string> = tool.readOnly && request.method !== "POST" && !answer.failed ? { "cache-control": "public, max-age=300", vary: "accept" } : { "cache-control": "no-store" };
   if (given.format === "text" || (accept.includes("text/plain") && !accept.includes("json"))) return new Response(`${answer.text}\n`, { status: answer.failed ? 400 : 200, headers: { "content-type": "text/plain; charset=utf-8", ...cache } });
   return json(answer.failed ? { error: answer.text } : answer.data, answer.failed ? 400 : 200, cache);
 }

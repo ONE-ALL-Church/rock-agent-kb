@@ -41,28 +41,40 @@ export async function collectReleases(): Promise<ReleaseRow[]> {
 async function collectCore(): Promise<ReleaseRow[]> {
   const app = `${API}/release-notes-forge-test`;
   const overview = await fetchJson<{ versions?: RawRelease[] }>(`${app}/overview`, { headers: HEADERS });
-  const versions = overview.versions ?? [];
+  const versions = readable(overview.versions ?? [], (release) => String(release.version), "core");
   if (versions.length < 50) throw new SourceError(`The release list has only ${versions.length} versions`);
   return mapLimit(versions, 4, async (summary) => {
     const version = String(summary.version);
     const release = await fetchJson<RawRelease>(`${app}/version?version=${encodeURIComponent(version)}`, { headers: HEADERS });
-    const row = toRow("core", version, version, release);
-    // A release that is still being written can disagree with its own summary. Keep what is there.
-    if (typeof summary.total === "number" && summary.total > 0 && row.notes.length === 0) throw new SourceError(`Release ${version} lists ${summary.total} notes but returned none`);
-    return row;
+    // A release that is still being written can be a few notes behind its own summary.
+    const given = release.notes?.length ?? 0;
+    if (typeof summary.total === "number" && given < summary.total * 0.9) throw new SourceError(`Release ${version} lists ${summary.total} notes but returned ${given}`);
+    return toRow("core", version, version, release);
   });
 }
 
 async function collectMobile(): Promise<ReleaseRow[]> {
   const reply = await fetchJson<{ versions?: RawRelease[] }>(`${API}/mobile-release-notes/releases`, { headers: HEADERS });
-  const versions = reply.versions ?? [];
+  const versions = readable(reply.versions ?? [], (release) => String(release.display ?? release.version), "mobile");
   if (versions.length < 10) throw new SourceError(`The mobile release list has only ${versions.length} versions`);
   return versions.map((release) => toRow("mobile", String(release.version), String(release.display ?? release.version), release));
 }
 
+const versionOf = (product: "core" | "mobile", text: string): string | null => {
+  const version = product === "core" ? normalizeVersion(text) : text.trim();
+  return version && /^\d[\w. -]{0,30}$/.test(version) ? version : null;
+};
+
+/** Leaves out an entry whose name is not a version. A few are a mistake on the website; many mean that this reader is out of date. */
+function readable(releases: readonly RawRelease[], name: (release: RawRelease) => string, product: "core" | "mobile"): RawRelease[] {
+  const good = releases.filter((release) => versionOf(product, name(release)));
+  if (releases.length - good.length > 3) throw new SourceError(`${releases.length - good.length} ${product} releases have no readable version`);
+  return good;
+}
+
 export function toRow(product: "core" | "mobile", raw: string, display: string, release: RawRelease): ReleaseRow {
-  const version = product === "core" ? normalizeVersion(raw) : display.trim();
-  if (!version || !/^\d[\w. -]{0,30}$/.test(version)) throw new SourceError(`"${raw.slice(0, 20)}" is not a ${product} version`);
+  const version = versionOf(product, product === "core" ? raw : display);
+  if (!version) throw new SourceError(`"${raw.slice(0, 20)}" is not a ${product} version`);
   const seen = new Set<string>();
   const notes: ReleaseNote[] = [];
   for (const note of release.notes ?? []) {

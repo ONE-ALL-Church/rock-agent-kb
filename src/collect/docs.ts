@@ -82,19 +82,21 @@ export async function collectPages(previous: readonly PageRow[] = []): Promise<P
 }
 
 /** Adds search words to each row. Words must appear on several pages, which keeps names and one-off text out. */
-async function withWords<T extends { id: string; title: string }>(rows: readonly T[], previous: readonly { id: string; words: string[]; read: string }[], limit: number, read: (row: T) => Promise<string>): Promise<(T & { words: string[]; read: string })[]> {
+export async function withWords<T extends { id: string; title: string }>(rows: readonly T[], previous: readonly { id: string; words: string[]; read: string }[], limit: number, read: (row: T) => Promise<string>): Promise<(T & { words: string[]; read: string })[]> {
   const today = new Date().toISOString().slice(0, 10);
   const before = new Map(previous.map((row) => [row.id, row]));
   const due = dueForReading(rows, before, today);
   const reading = rows.filter((row) => due.has(row.id));
-  const texts = await mapLimit(reading, limit, read);
-  const missing = texts.filter((text) => text === "").length;
-  if (missing > Math.max(20, reading.length * 0.1)) throw new SourceError(`${missing} of ${reading.length} pages could not be read`);
+  const texts = await mapLimit(reading, limit, (row) => read(row).catch(() => ""));
+  const failed = new Set(reading.filter((_, i) => texts[i] === "").map((row) => row.id));
+  if (failed.size > Math.max(20, reading.length * 0.1)) throw new SourceError(`${failed.size} of ${reading.length} pages could not be read`);
   // Words of pages read earlier count as evidence that a word is common.
   const known = [...before.values()].filter((row) => !due.has(row.id));
   const words = commonWords([...reading.map((row, i) => ({ title: row.title, body: texts[i] ?? "", most: mostWords(row.id) })), ...known.map((row) => ({ title: "", body: row.words.join(" ") }))], 4);
-  const fresh = new Map(reading.map((row, i) => [row.id, { words: words[i] ?? [], read: texts[i] ? today : "" }]));
-  return rows.map((row) => ({ ...row, ...(fresh.get(row.id) ?? { words: before.get(row.id)?.words ?? [], read: before.get(row.id)?.read ?? "" }) }));
+  const fresh = new Map(reading.map((row, i) => [row.id, { words: words[i] ?? [], read: today }]));
+  // A page that could not be read today keeps its words, and its turn comes again tomorrow.
+  const old = (id: string) => ({ words: before.get(id)?.words ?? [], read: before.get(id)?.read ?? "" });
+  return rows.map((row) => ({ ...row, ...(failed.has(row.id) ? old(row.id) : (fresh.get(row.id) ?? old(row.id))) }));
 }
 
 /** One Lava reference page describes dozens of filters, so it needs more words than a page on one subject. */
@@ -102,19 +104,15 @@ const mostWords = (id: string) => (id.startsWith("doc/lava/") ? 180 : 40);
 
 type Entry = Omit<PageRow, "words" | "read">;
 
-/** The words on one page, or nothing when it cannot be read. */
+/** The words on one page. */
 async function pageText(page: Entry): Promise<string> {
-  try {
-    if (page.book === "lava") return recipeText(await fetchText(page.url));
-    const slug = new URL(page.url).pathname.split("/").slice(2).join("/");
-    const reply = await fetchJson<BlockReply>(`${BOOK_BLOCK}?slug=${encodeURIComponent(slug)}`, { method: "POST", attempts: 3 });
-    const root = parse(reply.initialContent ?? "");
-    const article = root.querySelector('article[data-main-article="true"]') ?? root.querySelector("article") ?? root;
-    for (const node of article.querySelectorAll("script, style, svg, pre")) node.remove();
-    return cleanText(article.structuredText).slice(0, 12000);
-  } catch {
-    return "";
-  }
+  if (page.book === "lava") return recipeText(await fetchText(page.url));
+  const slug = new URL(page.url).pathname.split("/").slice(2).join("/");
+  const reply = await fetchJson<BlockReply>(`${BOOK_BLOCK}?slug=${encodeURIComponent(slug)}`, { method: "POST", attempts: 3 });
+  const root = parse(reply.initialContent ?? "");
+  const article = root.querySelector('article[data-main-article="true"]') ?? root.querySelector("article") ?? root;
+  for (const node of article.querySelectorAll("script, style, svg, pre")) node.remove();
+  return cleanText(article.structuredText).slice(0, 12000);
 }
 
 function readContents(root: HTMLElement, book: string): Entry[] {
@@ -168,8 +166,18 @@ export async function collectSharedRecipes(previous: readonly SharedRecipeRow[] 
 
 /** Names of the people who shared recipes. They are read only to keep them out of the search words. */
 export function recipeAuthors(root: HTMLElement): string[] {
-  return root.querySelectorAll(".card .metadata strong").flatMap((node) => cleanText(node.text).toLowerCase().split(/[^a-z0-9]+/)).filter((word) => word.length > 1);
+  return root.querySelectorAll(".card .metadata strong").flatMap((node) => nameWords(node.text));
 }
+
+/** The church that a recipe names. Some people wrote their own name there, and that is left out. */
+function churchOf(card: HTMLElement | null): string | null {
+  const church = cleanText(card?.querySelector(".metadata .text-muted")?.text ?? "");
+  const person = nameWords(card?.querySelector(".metadata strong")?.text ?? "");
+  const words = nameWords(church);
+  return words.length > 0 && !words.every((word) => person.includes(word)) ? church : null;
+}
+
+const nameWords = (text: string): string[] => cleanText(text).toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 1);
 
 export function parseRecipes(root: HTMLElement): RecipeEntry[] {
   return root.querySelectorAll('h3 a[href^="/recipes/"]').flatMap((link) => {
@@ -190,7 +198,7 @@ export function parseRecipes(root: HTMLElement): RecipeEntry[] {
       category,
       level: level?.toLowerCase() ?? null,
       likes: Number(badges.find((badge) => /^\d+$/.test(badge)) ?? 0),
-      church: cleanText(card?.querySelector(".metadata .text-muted")?.text ?? "") || null,
+      church: churchOf(card),
       shared: card?.querySelector("time[datetime]")?.getAttribute("datetime")?.slice(0, 10) ?? null,
       rock: null,
       areas: areasInText(`${category ?? ""} ${title}`),

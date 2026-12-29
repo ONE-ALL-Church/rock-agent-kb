@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareVersionText, fixState, normalizeVersion, parseVersion, versionCovers } from "../src/core/versions.ts";
+import { compareVersionText, fixState, normalizeVersion, parseVersion, versionCovers, versionIn } from "../src/core/versions.ts";
 
 test("release numbers share one short form", () => {
   assert.equal(normalizeVersion("v1.16.7"), "16.7");
@@ -32,4 +32,8 @@ test("fix state follows release lines", () => {
   assert.equal(fixState(parseVersion("19.2")!, fixes), "likely-fixed");
   assert.equal(fixState(parseVersion("16.9")!, fixes), "not-fixed");
   assert.equal(fixState(parseVersion("19.2")!, []), "unknown");
+});
+
+test("a plain number in a question is not a version", () => {
+  for (const [question, expected] of [["broken in v19", "19"], ["Rock 18 bug", "18"], ["version 17.x fix", "17"], ["after update 17.x fix?", "17"], ["on 19.4 the label", "19.4"], ["check-in for 20 rooms", null], ["from 10 to 12 years", null], ["in 20 minutes", null], ["age 12.5", null]] as const) assert.equal(versionIn(question), expected, question);
 });

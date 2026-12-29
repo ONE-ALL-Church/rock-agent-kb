@@ -1,4 +1,5 @@
 /** Polite, bounded HTTP for the collectors. */
+import { readLimited } from "../core/bytes.ts";
 
 export const USER_AGENT = "rock-kb-collector/1.0 (+https://rock-agent-kb.oneandall.church)";
 
@@ -53,9 +54,9 @@ export async function fetchResponse(url: string, options: FetchOptions = {}): Pr
         if (wait > 0) await pause(Math.min(wait, 60) * 1000);
         continue;
       }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength > maxBytes) throw new SourceError(`${host} sent more than ${maxBytes} bytes`);
-      return { text: new TextDecoder().decode(bytes), headers: response.headers, url: response.url };
+      const text = await readLimited(response, maxBytes);
+      if (text === null) throw new SourceError(`${host} sent more than ${maxBytes} bytes`);
+      return { text, headers: response.headers, url: response.url };
     } catch (error) {
       if (error instanceof SourceError) throw error;
       problem = error instanceof Error ? error.name : "network error";

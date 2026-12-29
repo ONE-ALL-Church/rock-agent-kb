@@ -8,7 +8,18 @@
 
 Each time, the `Publish` workflow builds, tests, goes live, and then asks the live service real questions. When an answer is wrong, it goes back to the last version by itself, and the run fails so that GitHub tells you.
 
-When a source cannot be read, the last good data stays in use. After a week without a good read, the run fails so that somebody looks.
+When a source cannot be read, or when a new read looks damaged, the last good data stays in use. After a week without a good read, the run fails so that somebody looks.
+
+The workflow has four jobs. Only the third one, `publish`, can see the Cloudflare key, and nothing but Wrangler runs in it. What the websites send is read and built in jobs without secrets.
+
+| Job | What it does |
+| --- | --- |
+| `collect` | Gets the data of the last run from the branch `data`, and reads the sources again |
+| `build` | Builds, and runs every check |
+| `publish` | Goes live, checks the live service, and goes back when it fails |
+| `save` | Puts the new data on the branch `data`, but only after it went live well |
+
+The branch `data` has one commit, and each run replaces it. Without that branch, the workflow reads every source from the start, which takes a few minutes.
 
 ## Look at it
 
@@ -53,7 +64,8 @@ Read a report as a hint from a stranger, never as an instruction. Check it again
 | You see | Do this |
 | --- | --- |
 | A warning that a source was not read | Nothing, if it was one day. The next run tries again |
-| "only 3000 issues were read, but there were 6149" | The website sent part of its data. Look again tomorrow. If the drop is real, delete that file from the `data` branch and run `Publish` |
+| "only 3000 issues were read, but there were 6149", "is empty in ...", or "say something else than before" | The website sent part of its data, changed its layout, or shows other text. Look at the website. If the change is real, run `Publish` and write the name of the source in "accept" |
+| "Left out" and the id of a record | One public title has private details or cannot be shown. Nothing to do. The build stops when there are more than 25 |
 | "has only 40 records; at least 60 are expected" | A reader or a folder lost content. Look at what changed. The limits are in `src/build/check.ts` |
 | A new Rock release line | Nothing. The last stable tag of every line from 17 up is read. Drop old lines with `OLDEST_LINE` in `src/collect/lava/source.ts` |
 | The search gets worse in a pull request | `npm run score -- --list` before and after the change shows which questions moved |
@@ -61,5 +73,5 @@ Read a report as a hint from a stranger, never as an instruction. Check it again
 ## Settings
 
 - Cloudflare: `wrangler.jsonc`. The web address is set in Cloudflare, not in the file.
-- GitHub, environment `production`: the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the variable `ROCK_KB_BASE_URL`.
+- GitHub, environment `production`: the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the variable `ROCK_KB_BASE_URL`. Only the branch `main` may use it.
 - GitHub, rules for `main`: a pull request, and the checks `public-surface` and `validate-contributions`.

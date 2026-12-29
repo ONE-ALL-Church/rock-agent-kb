@@ -14,13 +14,15 @@ function make(tag, properties = {}, ...children) {
 /** Shows `code` as code. */
 const withCode = (text) => text.split("`").map((part, i) => (i % 2 ? make("code", { textContent: part }) : part));
 
+const ORIGINS = { source: "official source", official: "official source", church: "from a church", report: "from a user" };
+
 function facts({ facts, trust }) {
   const parts = [];
   if (facts.fixed?.length) parts.push(`fixed in ${facts.fixed.join(", ")}`);
   else if (facts.state) parts.push(facts.state);
   if (facts.reported?.length) parts.push(`reported on ${facts.reported.join(", ")}`);
   if (facts.date) parts.push(facts.date);
-  return [...parts, trust === "official" || trust === "source" ? "official source" : trust === "church" ? "from a church" : ""].filter(Boolean).join(" · ");
+  return [...parts, ORIGINS[trust]].filter(Boolean).join(" · ");
 }
 
 async function search(question) {

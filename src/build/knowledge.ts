@@ -1,7 +1,9 @@
 /** Checks the reviewed files in knowledge/ and says what to fix. Usage: npm run knowledge */
 import { join } from "node:path";
 import { AREAS, findArea } from "../core/areas.ts";
-import { privateDetails, checkRecords, type Problem } from "./check.ts";
+import { privateDetails } from "../core/private.ts";
+import { visibleText } from "../core/text.ts";
+import { checkRecords, type Problem } from "./check.ts";
 import { readPages, readRows, strings, type Page } from "./load.ts";
 import { buildRecords, type Collected, type Fact } from "./records.ts";
 
@@ -52,6 +54,7 @@ export function checkKnowledge(folder = "knowledge"): Problem[] {
   for (const page of [...lessons, ...recipes, ...readPages(join(folder, "guides")), ...readPages(join(folder, "issue-notes"))]) {
     // Say what it is, never the text itself: this message is public.
     for (const { what, line } of privateDetails(`${JSON.stringify(page.meta)}\n${page.body}`)) say(page.path, `seems to contain ${what} (line ${line} of the text). Remove it`);
+    if (visibleText(page.body) !== page.body) say(page.path, "contains characters that nobody can see. Type the text again instead of pasting it");
     if (!/^[a-z0-9][a-z0-9-]*$/.test(page.name)) say(page.path, "needs a file name of small letters, numbers, and dashes");
   }
   const seen = new Set<string>();

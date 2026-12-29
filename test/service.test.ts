@@ -1,26 +1,35 @@
 /** Runs the whole service on the real build, without a server. Run `npm run build` first. */
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { before, test } from "node:test";
 import { readAsset, readParts } from "../src/build/open.ts";
 import { createApp, type App } from "../src/worker/app.ts";
+import { callerKey } from "../src/worker/body.ts";
 import type { Env } from "../src/worker/storage.ts";
 
 const skip = existsSync("dist/index.bin") ? false : "there is no build in dist/";
 const SITE = "https://rock-agent-kb.oneandall.church";
 let app: App;
 const counted: { indexes: string[]; blobs: string[]; doubles: number[] }[] = [];
+/** A small stand-in for the database: it keeps what is inserted, and knows how many reports came today. */
 const saved: unknown[][] = [];
-const statement = (sql: string) => ({ sql, bind: (...values: unknown[]) => (saved.push(values), statement(sql)) });
+let reportsToday = 0;
+type Row = { sql: string; values: unknown[]; bind: (...values: unknown[]) => Row; first: <T>() => Promise<T | null> };
+const statement = (sql: string, values: unknown[] = []): Row => ({ sql, values, bind: (...given) => statement(sql, given), first: async <T>() => ({ count: reportsToday }) as T });
+const batch = async (list: unknown[]) => {
+  for (const { sql, values } of list as Row[]) if (sql.startsWith("INSERT")) saved.push(values);
+  return list;
+};
 const env: Env = {
   ASSETS: { fetch: (input) => readAsset(new URL(typeof input === "string" ? input : input.url).pathname) },
   USAGE: { writeDataPoint: (point) => void counted.push(point) },
-  DB: { prepare: statement, batch: async (list) => list },
+  DB: { prepare: (sql) => statement(sql), batch },
 };
 before(() => {
   if (!skip) app = createApp(readParts());
 });
 
+const NEWEST: string = skip ? "" : JSON.parse(readFileSync("dist/meta.json", "utf8")).rock.newestRelease;
 const get = (path: string, headers: Record<string, string> = {}, use: Env = env) => app.fetch(new Request(`${SITE}${path}`, { headers }), use);
 const post = (path: string, body: unknown, headers: Record<string, string> = {}, use: Env = env) => app.fetch(new Request(`${SITE}${path}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) }), use);
 /** One MCP request of the 2025 protocol, which most clients still use. */
@@ -52,17 +61,17 @@ test("MCP: search answers briefly and says when it is not sure", { skip }, async
   assert.match(good, /shortcode/i);
   assert.match(good, /id: [a-z-]+\//);
   assert.ok(good.length < 6000, `${good.length} characters`);
-  assert.match(said(await call("kb_search", { query: "best sourdough starter recipe" })), /^No clear answer here/);
-  assert.match(said(await call("kb_search", { query: "How do I print address labels in Avery Design?" })), /No good match mentions "Avery"/);
+  assert.match(said(await call("kb_search", { query: "best sourdough starter recipe", kinds: ["guide", "fact"] })), /^No clear answer here/);
+  assert.match(said(await call("kb_search", { query: "How do I print address labels in Avery Design?" })), /No good match mentions "Avery Design"\. The closest(?!.*Read ")/);
   const typo = said(await call("kb_search", { query: "registraton template" }));
   assert.match(typo, /Read "registraton" as "registration"/);
 });
 
 test("MCP: filters work together", { skip }, async () => {
-  const { data } = (await (await get("/api/search?kinds=issue&state=open&area=giving-finance&limit=2")).json().then((data) => ({ data }))) as any;
+  const { data } = (await (await get("/api/search?kinds=idea&state=open&area=giving-finance&limit=2")).json().then((data) => ({ data }))) as any;
   assert.equal(data.results.length, 2);
   for (const result of data.results) {
-    assert.equal(result.kind, "issue");
+    assert.equal(result.kind, "idea");
     assert.equal(result.facts.state, "open");
     assert.ok(result.areas.includes("giving-finance"));
   }
@@ -81,17 +90,40 @@ test("MCP: fetch understands loose references", { skip }, async () => {
   assert.ok(long.length <= 13_000, `${long.length} characters`);
   assert.match(long, /Ask for from=\d+/);
   assert.match(said(await call("kb_fetch", { ids: ["model/person"], find: "nick" })), /NickName/);
+  // A heading that matches brings its whole section.
+  const section = said(await call("kb_fetch", { ids: ["release/19.10"], find: "check-in" }));
+  assert.match(section, /## Check-in\n- /);
+  assert.match(said(await call("kb_fetch", { ids: ["issue/6919"], find: "zebra" })), /Nothing in this record matches "zebra"/);
+});
+
+test("MCP: ids of the first version and everyday names still lead to a record", { skip }, async () => {
+  const pairs: [string, RegExp][] = [
+    [`Rock ${NEWEST.split(".")[0]}`, new RegExp(`^id: release/${NEWEST.replace(".", "\\.")} `, "m")],
+    ["Rock.Model.Person", /^id: model\/person /m],
+    ["troubleshooting_node:groups:a-group-is-missing-from-group-finder", /^id: guide\/groups\/troubleshooting-decision-tree\/a-group-is-missing-from-group-finder /m],
+    ["lava/group-finder", /^id: lava\/group-finder-/m],
+    ["lava_context:group-finder", /^id: lava\/group-finder-/m],
+  ];
+  for (const [reference, expected] of pairs) assert.match(said(await call("kb_fetch", { ids: [reference] })), expected, reference);
+});
+
+test("MCP: the words of a stranger come with a mark in front", { skip }, async () => {
+  assert.match(said(await call("kb_fetch", { ids: ["issue/6919"] })), /^# \[issue, [a-z ]+\] /);
+  assert.match(said(await call("kb_search", { query: "dark mode", kinds: ["idea"], limit: 1 })), /^1\. \[idea from a user\] /m);
+  assert.match(said(await call("kb_upgrade", { from: "18.4" })), /These are reports from users/);
+  const plain = (await call("search", { query: "known bug with check-in labels" }, "/mcp/chatgpt")).structuredContent.results;
+  assert.ok(plain.every((entry: any) => /^\[[a-z, ]+\] /.test(entry.title)));
 });
 
 test("MCP: Lava fields, Lava check, and upgrade", { skip }, async () => {
   // Rock 19 and Rock 20 have different blocks with this name.
   assert.match(said(await call("kb_lava_fields", { place: "Group Finder", version: "19" })), /id: lava\/group-finder-webforms .*`Groups`/s);
   assert.match(said(await call("kb_lava_fields", { place: "Group Finder", version: "20" })), /id: lava\/group-finder-obsidian /);
-  const checked = said(await call("kb_lava_check", { place: "Group Finder", template: "{% for group in Groups %}{{ group.Nmae }}{% endfor %}{{ 'Now' | date }}" }));
+  const checked = said(await call("kb_lava_check", { place: "Group Finder", version: "19", template: "{% for group in Groups %}{{ group.Nmae }}{% endfor %}{{ 'Now' | date }}" }));
   assert.match(checked, /2 errors/);
   assert.match(checked, /`Name`/);
   assert.match(checked, /`Date`/);
-  assert.match(said(await call("kb_upgrade", { from: "18.4", area: "check-in" })), /^# Rock 18\.4 to 19\.\d+/);
+  assert.match(said(await call("kb_upgrade", { from: "18.4", area: "check-in" })), new RegExp(`^# Rock 18\\.4 to ${NEWEST.replace(".", "\\.")}`));
   assert.equal((await call("kb_upgrade", { from: "20", to: "19" })).isError, true);
 });
 
@@ -100,7 +132,7 @@ test("MCP: nearly right arguments and old tool names still work", { skip }, asyn
   assert.match(said(await call("kb_fetch", { id: "issue/6919" })), /issue\/6919/);
   assert.match(said(await call("kb_get_model", { model: "Group", property: "Members" })), /model\/group\.members/);
   assert.match(said(await call("kb_get_rock_issue", { issue: "SparkDevNetwork/Rock#6919" })), /issue\/6919/);
-  assert.match(said(await call("kb_search_rock_ideas", { query: "dark mode", limit: 3 })), /\[idea\]/);
+  assert.match(said(await call("kb_search_rock_ideas", { query: "dark mode", limit: 3 })), /\[idea from a user\]/);
   assert.match(said(await call("kb_get_freshness", {})), /Status of this knowledge base/);
   assert.match(said(await call("kb_diff_lava_context", { from_version: "18.4", to_version: "19.4" })), /Lava/);
 });
@@ -110,9 +142,17 @@ test("MCP: feedback is stored, but not with personal details", { skip }, async (
   assert.match(said(await call("kb_feedback", { problem: "wrong", message: "The fix is in 19.5, not in 19.4.", id: "#6919" })), /stored/);
   assert.equal(saved.length, 1);
   assert.deepEqual(saved[0]?.slice(2, 5), ["wrong", "issue/6919", "The fix is in 19.5, not in 19.4."]);
-  const refused = await call("kb_feedback", { problem: "wrong", message: "Please write to someone@example.org about this." });
+  const refused = await call("kb_feedback", { problem: "wrong", message: "Please write to jane.doe@realchurch.org about this." });
   assert.equal(refused.isError, true);
   assert.equal(saved.length, 1);
+  // Text that nobody can see could give an order to the agent that reads the reports later.
+  await call("kb_feedback", { problem: "wrong", message: `The fix is wrong.${String.fromCodePoint(0xe0049, 0xe0067)}\u202e` });
+  assert.equal(saved[1]?.[4], "The fix is wrong.");
+  // Nobody can fill the database.
+  reportsToday = 200;
+  assert.match(said(await call("kb_feedback", { problem: "wrong", message: "One report too many." })), /Too many reports/);
+  reportsToday = 0;
+  assert.equal(saved.length, 2);
 });
 
 test("MCP: the plain endpoint has the shapes that ChatGPT expects", { skip }, async () => {
@@ -124,6 +164,12 @@ test("MCP: the plain endpoint has the shapes that ChatGPT expects", { skip }, as
   assert.ok(first.id && first.title && first.url.startsWith("https://"));
   const record = (await call("fetch", { id: first.id }, "/mcp/chatgpt")).structuredContent;
   assert.deepEqual(Object.keys(record), ["id", "title", "text", "url", "metadata"]);
+  // The id carries the place to go on, because this contract has no other input.
+  const long = (await call("fetch", { id: "model/person" }, "/mcp/chatgpt")).structuredContent;
+  const next = /Fetch "(model\/person@\d+)" for the next part/.exec(long.text)?.[1] ?? "";
+  const rest = (await call("fetch", { id: next }, "/mcp/chatgpt")).structuredContent;
+  assert.equal(rest.id, "model/person");
+  assert.notEqual(rest.text.slice(0, 200), long.text.slice(0, 200));
 });
 
 test("MCP: the 2026 protocol works too", { skip }, async () => {
@@ -140,6 +186,8 @@ test("MCP: bad requests get a clear answer", { skip }, async () => {
   assert.equal((await get("/mcp", { accept: "text/html" })).status, 302);
   assert.ok((await post("/mcp", "{not json")).status >= 400);
   assert.equal((await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "kb_search", arguments: { query: "x".repeat(300_000) } } })).status, 413);
+  const batch = Array.from({ length: 11 }, (_, id) => ({ jsonrpc: "2.0", id, method: "tools/list" }));
+  assert.equal((await post("/mcp", batch, { "mcp-protocol-version": "2025-03-26" })).status, 400);
   const missing = await mcp("tools/call", { name: "kb_nothing", arguments: {} });
   assert.ok(missing.error ?? missing.result.isError);
 });
@@ -190,8 +238,23 @@ test("limits and hidden files", { skip }, async () => {
   const limited: Env = { ...env, LIMIT: { limit: async () => ({ success: false }) } };
   assert.equal((await get("/api/search?q=x", {}, limited)).status, 429);
   assert.equal((await post("/mcp", {}, {}, limited)).status, 429);
-  assert.equal((await get("/health", {}, limited)).status, 200);
+  assert.equal((await get("/health", {}, limited)).status, 429);
   assert.equal((await get("/_data/lava.json")).status, 404);
+  assert.match((await get("/api/search?q=label")).headers.get("vary") ?? "", /accept/);
+});
+
+test("every call in one message counts, and one home counts once", { skip }, async () => {
+  const keys: string[] = [];
+  const counting: Env = { ...env, LIMIT: { limit: async ({ key }) => ({ success: keys.push(key) <= 2 }) } };
+  const batch = [1, 2, 3, 4].map((id) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "kb_fetch", arguments: { ids: ["status"] } } }));
+  const text = await (await post("/mcp", batch, { "mcp-protocol-version": "2025-03-26", "cf-connecting-ip": "2001:db8:1:2:3:4:5:6" }, counting)).text();
+  assert.equal(text.match(/Status of this knowledge base/g)?.length, 2, text.slice(0, 300));
+  assert.equal(text.match(/Too many requests/g)?.length, 2);
+  assert.deepEqual([...new Set(keys)], ["2001:db8:1:2"]);
+  const key = (address: string) => callerKey(new Request(SITE, { headers: { "cf-connecting-ip": address } }));
+  assert.equal(key("2001:0db8:0001:0002::9"), "2001:db8:1:2");
+  assert.equal(key("2001:db8::1"), "2001:db8:0:0");
+  assert.equal(key("203.0.113.7"), "203.0.113.7");
 });
 
 test("counts never hold the question", { skip }, async () => {

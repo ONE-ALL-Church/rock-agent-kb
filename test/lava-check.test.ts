@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LavaFacts } from "../src/build/extras.ts";
+import { LONGEST_TEMPLATE } from "../src/worker/tools.ts";
 import { checkLava } from "../src/worker/lava-check.ts";
 
 const facts: LavaFacts = {
-  filters: { date: ["Date", 0, 1], escape: ["Escape", 0, 0], sort: ["Sort", 0, 1], size: ["Size", 0, 0], asinteger: ["AsInteger", 0, 0], sanitizesql: ["SanitizeSql", 0, 0], attribute: ["Attribute", 1, 2], pageparameter: ["PageParameter", 1, 1], runlava: ["RunLava", 0, 0], replace: ["Replace", 1, 2], default: ["Default", 1, 2], debug: ["Debug", 0, 2] },
+  releases: ["18.10", "19.11", "21.0"],
+  filters: { date: ["Date", 0, 1], escape: ["Escape", 0, 0], sort: ["Sort", 0, 1], size: ["Size", 0, 0], asinteger: ["AsInteger", 0, 0], sanitizesql: ["SanitizeSql", 0, 0], attribute: ["Attribute", 1, 2], pageparameter: ["PageParameter", 1, 1], runlava: ["RunLava", 0, 0], plus: ["Plus", 1, 1], personavatarurl: ["PersonAvatarUrl", 0, 0, ["21.0"]], replace: ["Replace", 1, 2], default: ["Default", 1, 2], debug: ["Debug", 0, 2] },
   tags: { sql: { kind: "block", permission: "Sql" }, webrequest: { kind: "block", permission: "WebRequest" }, cache: { kind: "block", permission: "Cache" }, "return": { kind: "tag" }, bootstrapalert: { kind: "shortcode" }, javascript: { kind: "block" } },
-  places: { "lava/group-list": { title: "Group List", kind: "web block", commands: "Enabled Lava Commands", templates: [{ name: "Template", base: "page", fields: { Groups: "Group[]", Item: "Group or Person" } }] } },
+  places: { "lava/group-list": { title: "Group List", kind: "web block", commands: "Enabled Lava Commands", templates: [{ name: "Template", base: "page", fields: { Groups: "Group[]", Item: "Group or Person", Old: "" }, in: { Old: ["18.10"] } }] } },
   shared: { page: ["CurrentPerson", "PageParameter"] },
   models: {
-    Group: { lava: { Name: "", Members: "GroupMember[]", Campus: "Campus" }, hidden: ["Secret"] },
+    Group: { lava: { Name: "", Members: "GroupMember[]", Campus: "Campus", PhotoUrl: "" }, hidden: ["Secret"], in: { PhotoUrl: ["21.0"] } },
     GroupMember: { lava: { Person: "Person", GroupRole: "" }, hidden: [] },
     Person: { lava: { NickName: "", LastName: "", PhoneNumbers: "PhoneNumber[]" }, hidden: ["Password"] },
     Campus: { lava: { Name: "" }, hidden: [] },
@@ -112,6 +114,53 @@ test("lines inside a lava tag are checked like tags", () => {
   assert.deepEqual(problems("{% lava\n  assign names = Groups | Sort:'Name'\n  for group in names\n    echo group.Name\n  endfor\n%}"), []);
   assert.match(run("{% lava\n  for group in Groups\n    echo group.Nmae\n  endfor\n%}")[0] ?? "", /^3 error `Group` has no `Nmae`/);
   assert.deepEqual(problems("{% lava\n  sql\n    SELECT * FROM [Group]\n  endsql\n%}"), []);
+});
+
+test("mistakes that stop the whole template are errors", () => {
+  for (const [template, expected] of [
+    ["{{ x + 1 }}", /Lava has no `\+`/],
+    ["{{ 'Now' | Date 'yyyy' }}", /has an input but no colon/],
+    ["{{ 'Now' | Date:'yyyy }}", /quote is opened but not closed/],
+    ["{% if not CurrentPerson %}{% endif %}", /Lava has no `not`/],
+    ["{% for i in 1..5 %}{% endfor %}", /range needs brackets/],
+    ["{% if Groups == 'a' or 'b' %}{% endif %}", /always true/],
+  ] as const) assert.match(run(template)[0] ?? "", expected, template);
+  assert.deepEqual(problems("{{ 'a' | Plus:-1 }}{{ CurrentPerson.NickName }} - {{ 'x - y' }}{% for i in (1..5) %}{{ i }}{% endfor %}{% if Groups == 'a' or Groups == 'b' %}{% endif %}"), []);
+});
+
+test("names are judged against one release", () => {
+  const at = (template: string, release: string) => checkLava(template, facts, place, [], release).map((finding) => finding.message).join(" ");
+  assert.match(at("{{ CurrentPerson | PersonAvatarUrl }}", "19.11"), /no `PersonAvatarUrl` filter.*It is in Rock 21\.0, but not in 19\.11/);
+  assert.equal(at("{{ CurrentPerson | PersonAvatarUrl }}", "21.0"), "");
+  assert.match(at("{% for g in Groups %}{{ g.PhotoUrl }}{% endfor %}", "19.11"), /`Group` has no `PhotoUrl`.*Rock 21\.0/);
+  assert.match(at("{{ Old }}", "19.11"), /`Old` is not a merge field here.*Rock 18\.10/);
+  assert.equal(at("{{ Old }}", "18.10"), "");
+});
+
+test("a comment right after a tag is a comment", () => {
+  assert.deepEqual(problems("{% assign a = 1 %}//- not run {{ Nope }}\n{{ a }}"), []);
+  assert.deepEqual(problems("{{ CurrentPerson.NickName }}/- {{ Nope }} -/"), []);
+});
+
+test("names of built-in functions are ordinary names", () => {
+  for (const name of ["constructor", "toString", "valueOf", "__proto__", "hasOwnProperty"]) {
+    assert.match(run(`{{ 'x' | ${name} }}`)[0] ?? "", /There is no/, name);
+    assert.match(run(`{{ ${name} }}`)[0] ?? "", /not a merge field/, name);
+    assert.match(run(`{{ CurrentPerson.${name} }}`)[0] ?? "", /has no/, name);
+    assert.match(run(`{% ${name} %}`).join(" "), /no `.*` tag|lower case|plugin/, name);
+  }
+});
+
+test("a hostile template takes no longer than a big honest one", () => {
+  const size = LONGEST_TEMPLATE;
+  const hostile = ["{%sql%}", "{%sql%}\n\n", "{{", "{%", "/-", "//-", "'", "{%if a.aa.aa.aa ", "{%raw%}", "{% x %}", "|a", "a[", "{{a|b:", "{%-  "].map((part) => part.repeat(Math.ceil(size / part.length)).slice(0, size));
+  hostile.push(`{%if ${"a.aa".repeat(size / 4)}%}`, `{{ ${Array.from({ length: size / 8 }, (_, i) => `Persn${i} `).join("")} }}`, Array.from({ length: size / 14 }, (_, i) => `{{ Persn${i} }}`).join(""), `{{ x ${"| Date ".repeat(size / 7)} }}`, `{% sql %}${"\n".repeat(size)}`);
+  for (const template of hostile) {
+    const started = performance.now();
+    checkLava(template, facts, place);
+    const took = performance.now() - started;
+    assert.ok(took < 500, `${Math.round(took)} ms for ${JSON.stringify(template.slice(0, 20))}`);
+  }
 });
 
 test("without a place, names are not judged", () => {

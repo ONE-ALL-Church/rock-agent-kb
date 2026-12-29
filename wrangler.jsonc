@@ -40,6 +40,8 @@
       "simple": { "limit": 10, "period": 60 }
     }
   ],
+  // A normal request needs 5 to 100 ms. This stops one that somebody made to be slow.
+  "limits": { "cpu_ms": 2000 },
   "observability": {
     "enabled": true,
     "redact_query_string": true,

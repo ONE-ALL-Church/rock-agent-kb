@@ -1,27 +1,74 @@
 /** Answers about Lava: the merge fields of a place, and a check of a template. */
 import { parseVersion, versionCovers } from "../core/versions.ts";
-import { cutText, factLine, MOST_CHARACTERS } from "./answer.ts";
+import { tokenize } from "../core/text.ts";
+import { cutText, factLine, MOST_CHARACTERS, shorten } from "./answer.ts";
 import { checkLava, type Finding } from "./lava-check.ts";
 import { candidateIds, type Store } from "./store.ts";
 
 const isPlace = (type: string | undefined) => !["filter", "tag", "block", "shortcode"].includes(type ?? "");
 
-/** The best matching places, strongest first. Many blocks exist twice, so the one of the asked release comes first. */
-export function findPlaces(store: Store, place: string, limit = 6, version?: string | null): string[] {
-  const direct = store.resolve(place);
-  if (direct >= 0 && store.card(direct).id === place.trim().toLowerCase() && isPlace(store.card(direct).facts.type)) return [store.card(direct).id];
+/** What people call the fields that many places share. */
+const ALSO_CALLED: readonly [RegExp, string][] = [
+  [/^(?:an? )?(?:communications?|e-?mails?|sms|texts?|text messages?|push(?: notifications?)?|communication templates?|system communications?)$/i, "lava/shared-fields-communications"],
+  [/^(?:an? )?(?:workflows?|workflow (?:actions?|forms?|emails?))$/i, "lava/shared-fields-workflow-actions"],
+  [/^(?:an? )?(?:web ?pages?|pages?|web ?forms? blocks?|html content)$/i, "lava/shared-fields-web-pages"],
+  [/^(?:an? )?(?:obsidian blocks?|mobile blocks?|mobile pages?)$/i, "lava/shared-fields-obsidian-and-mobile-requests"],
+];
+/** Words that say nothing about which place it is. */
+const FILLER = new Set(["block", "lava", "template", "field", "mergefield", "merge", "view"]);
+
+const wordsOf = (title: string, all = false): Set<string> => {
+  const words = tokenize(title.replace(/: Lava merge fields$/, "")).filter((token) => !token.part).map((token) => token.term);
+  const telling = words.filter((word) => !FILLER.has(word));
+  return new Set(all || telling.length === 0 ? words : telling);
+};
+
+export type Found = { ids: string[]; /** False when the first place only resembles the name. */ exact: boolean };
+
+/** The places that a name can mean, best first. Many blocks exist twice, so the one of the asked release comes first. */
+export function findPlaces(store: Store, place: string, limit = 6, version?: string | null): Found {
+  const name = place.trim();
+  const isLava = (id: string) => store.find(id) >= 0 && isPlace(store.card(store.find(id)).facts.type);
+  if (name.toLowerCase().startsWith("lava/") && isLava(name.toLowerCase())) return { ids: [name.toLowerCase()], exact: true };
   const line = parseVersion(version ?? store.meta.rock.newestStable)?.[0];
   const fits = (id: string) => (store.card(store.find(id)).facts.rock ?? []).some((release) => parseVersion(release)?.[0] === line);
-  const exact = candidateIds(place.trim()).filter((id) => id.startsWith("lava/") && store.find(id) >= 0).sort((a, b) => Number(fits(b)) - Number(fits(a)));
-  if (exact.length > 0) return exact.slice(0, limit);
-  const hits = store.search(`${place} lava merge fields`, { kinds: ["lava"], limit: 40 }).hits.filter((hit) => isPlace(hit.card.facts.type));
-  const best = hits[0]?.score ?? 0;
-  return hits.filter((hit) => hit.score >= best * 0.45).slice(0, limit).map((hit) => hit.card.id);
+  const byFit = (a: string, b: string) => Number(fits(b)) - Number(fits(a));
+  const named = candidateIds(name).filter((id) => id.startsWith("lava/") && isLava(id)).sort(byFit);
+  if (named.length > 0) return { ids: named.slice(0, limit), exact: true };
+  const also = ALSO_CALLED.find(([pattern]) => pattern.test(name))?.[1];
+  if (also && isLava(also)) return { ids: [also], exact: true };
+
+  // The same words in any order, then the most words in common.
+  const wanted = wordsOf(name);
+  const scored: { id: string; score: number }[] = [];
+  for (const { id, words } of placeTitles(store)) {
+    const shared = [...wanted].filter((word) => words.has(word)).length;
+    if (shared > 0) scored.push({ id, score: shared / (wanted.size + words.size - shared) });
+  }
+  scored.sort((a, b) => b.score - a.score || byFit(a.id, b.id) || (a.id < b.id ? -1 : 1));
+  const best = scored[0]?.score ?? 0;
+  if (best === 1) return { ids: scored.filter((entry) => entry.score === 1).slice(0, limit).map((entry) => entry.id), exact: true };
+  return { ids: scored.filter((entry) => entry.score >= Math.max(0.34, best * 0.6)).slice(0, limit).map((entry) => entry.id), exact: false };
+}
+
+const titles = new WeakMap<Store, { id: string; words: Set<string> }[]>();
+
+function placeTitles(store: Store): { id: string; words: Set<string> }[] {
+  let list = titles.get(store);
+  if (!list) {
+    list = [];
+    for (let record = 0; record < store.size; record += 1) {
+      const card = store.card(record);
+      if (card.kind === "lava" && isPlace(card.facts.type)) list.push({ id: card.id, words: wordsOf(card.title) });
+    }
+    titles.set(store, list);
+  }
+  return list;
 }
 
 export async function answerPlace(store: Store, place: string, version?: string | null): Promise<{ text: string; found: number; ids: string[] }> {
-  const ids = findPlaces(store, place, 6, version);
-  if (ids.length === 0) return { ids, text: `No place in Rock's source that renders Lava matches "${place}". Try the name of the block, workflow action, job, or label.`, found: 0 };
+  const { ids, exact } = findPlaces(store, place, 6, version);
+  if (ids.length === 0) return { ids, text: `No place in Rock's source that renders Lava is called "${shorten(place, 60)}". Try the name of the block, workflow action, job, or label.`, found: 0 };
   const [first = "", ...others] = ids;
   const record = store.find(first);
   const card = store.card(record);
@@ -40,24 +87,28 @@ export async function answerPlace(store: Store, place: string, version?: string 
     note = line ? `Checked against Rock ${line}, the release of the ${asked[0]} line that was read.` : `Rock ${asked.join(".")} was not read, or does not have this place. It exists in ${have.join(", ")}.`;
   }
   const more = others.length > 0 ? `\n\nOther places with a similar name: ${others.map((id) => `${id} (${store.card(store.find(id)).title.replace(/: Lava merge fields$/, "")}, ${store.card(store.find(id)).facts.type ?? ""})`).join("; ")}.` : "";
-  return { ids, text: `# ${card.title}\nid: ${card.id} · ${factLine(card)}\nsource: ${card.url}\n${note ? `${note}\n` : ""}\n${cutText(text, MOST_CHARACTERS - 2000)}\n\nFields that hold a model have that model's properties: fetch, for example, model/group or Group.Members.${more}`, found: ids.length };
+  return { ids, text: `${exact ? "" : `No place is called "${shorten(place, 60)}". This is the closest one. Check that it is the right one.\n\n`}# ${card.title}\nid: ${card.id} · ${factLine(card)}\nsource: ${card.url}\n${note ? `${note}\n` : ""}\n${cutText(text, MOST_CHARACTERS - 2000)}\n\nFields that hold a model have that model's properties: fetch, for example, model/group or Group.Members.${more}`, found: ids.length };
 }
 
-export type CheckOptions = { place?: string | null; fields?: readonly string[] };
+export type CheckOptions = { place?: string | null; fields?: readonly string[]; version?: string | null };
 
 const SHOWN_FINDINGS = 60;
 
 export async function checkTemplate(store: Store, template: string, options: CheckOptions = {}): Promise<{ findings: Finding[]; text: string; place: string | null }> {
   const facts = await store.lava();
-  const id = options.place ? findPlaces(store, options.place, 1)[0] : undefined;
+  const found = options.place ? findPlaces(store, options.place, 1, options.version) : null;
+  const id = found?.ids[0];
   const place = id ? facts.places[id] : undefined;
-  const findings = checkLava(template, facts, place, options.fields ?? []);
+  // Judge against one release: the newest that was read of the asked line, or the newest production release.
+  const line = parseVersion(options.version)?.[0];
+  const release = facts.releases.filter((entry) => parseVersion(entry)?.[0] === line).at(-1) ?? store.meta.rock.newestStable;
+  const findings = checkLava(template, facts, place, options.fields ?? [], release);
   const count = (level: Finding["level"]) => findings.filter((finding) => finding.level === level).length;
-  const where = place ? ` for ${place.title} (${id})` : options.place ? `. No place matches "${options.place}", so merge field names were not checked` : ". No place was given, so merge field names were not checked";
+  const where = place ? ` for ${place.title} (${id}${found?.exact ? "" : ", the closest match"})` : options.place ? `. No place matches "${options.place}", so merge field names were not checked` : ". No place was given, so merge field names were not checked";
   const head = findings.length === 0 ? `No problems found${where}.` : `${plural(count("error"), "error")}, ${plural(count("warning"), "warning")}, ${plural(count("note"), "note")}${where}.`;
   const lines = findings.slice(0, SHOWN_FINDINGS).map((finding) => `- line ${finding.line}, ${finding.level}: ${finding.message}`);
   if (findings.length > SHOWN_FINDINGS) lines.push(`- ... and ${findings.length - SHOWN_FINDINGS} more`);
-  return { findings, place: id ?? null, text: `${head}${lines.length > 0 ? `\n\n${lines.join("\n")}` : ""}\n\nThis checks names and structure against the source of Rock ${store.meta.rock.newestStable}. It does not run the template, so test it on your own system.` };
+  return { findings, place: id ?? null, text: `${head}${lines.length > 0 ? `\n\n${lines.join("\n")}` : ""}\n\nThis checks names and structure against the source of Rock ${release}. It does not run the template, so test it on your own system.` };
 }
 
 function plural(count: number, word: string): string {

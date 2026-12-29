@@ -55,7 +55,7 @@ export class Store {
     const known = this.#cards[record];
     if (known) return known;
     let card = JSON.parse(this.#lines[record] as string) as Card;
-    if (!card.url) {
+    if (card.facts.type === "property") {
       // A property takes everything else from its model.
       const model = this.card(this.find(card.id.split(".")[0] ?? ""));
       card = { ...model, ...card, facts: { ...model.facts, ...card.facts }, was: undefined };
@@ -101,11 +101,41 @@ export class Store {
     const direct = this.find(text);
     if (direct >= 0) return direct;
     const lower = text.toLowerCase();
-    for (const id of candidateIds(text, lower)) {
-      const found = this.find(id);
-      if (found >= 0) return found;
+    const line = /^(?:rock|version|release|v)\s*v?(\d{2})(?:\.x)?$/.exec(lower)?.[1];
+    if (line) return this.#newestOf(line);
+    const found = candidateIds(text, lower).map((id) => this.find(id)).filter((record) => record >= 0);
+    const [best] = found;
+    if (best !== undefined) return this.card(best).kind === "lava" ? this.#inProduction(found) : best;
+    const section = this.#oldSection(lower);
+    return section >= 0 ? section : this.#alias(lower);
+  }
+
+  /** Many blocks exist in two forms. A name without its form means the one that the production release has. */
+  #inProduction(records: readonly number[]): number {
+    const places = records.filter((record) => this.card(record).kind === "lava");
+    return places.find((record) => this.card(record).facts.rock?.includes(this.meta.rock.newestStable)) ?? places[0] ?? -1;
+  }
+
+  /** "Rock 19" is the newest 19.x release. */
+  #newestOf(line: string): number {
+    let best = -1;
+    for (let minor = 0; minor < 60; minor += 1) best = Math.max(best, this.find(`release/${line}.${minor}`) >= 0 ? minor : -1);
+    return best >= 0 ? this.find(`release/${line}.${best}`) : -1;
+  }
+
+  /** The first version had one id for every step list and every troubleshooting step of a guide. */
+  #oldSection(text: string): number {
+    const [, kind = "", area = "", slug = ""] = /^(troubleshooting_node|task_card|guide_section|answer|knowledge)[:/](?:answer[:/])?([a-z-]+)(?:[:/](.+))?$/.exec(text) ?? [];
+    if (!kind) return -1;
+    const folder = `guide/${area}/${{ troubleshooting_node: "troubleshooting-decision-tree/", task_card: "agent-task-recipes/" }[kind] ?? ""}`;
+    const exact = slug ? this.find(`${folder}${slug}`) : -1;
+    if (exact >= 0) return exact;
+    if (slug) {
+      // Long titles were cut at another place.
+      this.find("");
+      for (const [id, record] of this.#ids ?? []) if (id.startsWith(folder) && id.length > folder.length + 12 && (slug.startsWith(id.slice(folder.length)) || id.slice(folder.length).startsWith(slug))) return record;
     }
-    return this.#alias(lower);
+    return kind === "answer" || kind === "knowledge" ? this.find(`guide/${area}`) : -1;
   }
 
   #alias(text: string): number {
@@ -158,29 +188,49 @@ export function candidateIds(text: string, lower = text.toLowerCase()): string[]
     else add(`issue/${number}`, `idea/${number}`);
   }
   // "Group", "Group.Members", "RegistrationInstance", "Rock.Model.Person"
-  const model = /^(?:rock\.model\.)?([A-Za-z][A-Za-z0-9 ]*?)(?:(?:\.|::)([A-Za-z]\w*))?$/.exec(text);
+  const model = /^(?:[Rr]ock\.[Mm]odel\.)?([A-Za-z][A-Za-z0-9 ]*?)(?:(?:\.|::)([A-Za-z]\w*))?$/.exec(text);
   if (model) {
     const name = (model[1] ?? "").replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").replace(/\s+/g, "-").toLowerCase();
     if (model[2]) add(`model/${name}.${model[2].toLowerCase()}`);
-    else add(`model/${name}`, `guide/${name}`, `lava/${name}`, `lava/${name}-obsidian`, `lava/${name}-webforms`, `recipe/${name}`);
+    else add(`model/${name}`, `guide/${name}`, ...blockForms(name), `recipe/${name}`);
   }
-  if (/^[a-z0-9-]+$/.test(lower)) add(`lava/${lower}`, `guide/${lower}`, `recipe/${lower}`, `model/${lower}`);
+  if (/^[a-z0-9-]+$/.test(lower)) add(...blockForms(lower), `guide/${lower}`, `recipe/${lower}`, `model/${lower}`);
+  const block = /^lava\/([a-z0-9-]+)$/.exec(lower)?.[1];
+  if (block) add(...blockForms(block));
   // Property written as model/group.Members or model/group/members
   const property = /^model\/([a-z0-9-]+)[./]([a-z0-9]+)$/.exec(lower);
   if (property) add(`model/${property[1]}.${property[2]}`);
   return [...new Set(ids)];
 }
 
-/** The first version named its 42 Lava places by hand. */
+/** A block can exist for Web Forms, Obsidian, mobile, and TV, each with its own fields. */
+const blockForms = (name: string): string[] => ["", "-webforms", "-obsidian", "-mobile-block", "-tv-block"].map((form) => `lava/${name}${form}`);
+
+/** The first version named its 42 Lava places by hand. Most names still say which place it is; these do not. */
+const OLD_PLACES: Record<string, string> = {
+  "global-lava-helper-common": "shared-fields-web-pages",
+  "global-request-context-common": "shared-fields-obsidian-and-mobile-requests",
+  "workflow-action-component-merge-fields": "shared-fields-workflow-actions",
+  "communication-recipient-merge-values": "shared-fields-communications",
+  "workflow-entry-form": "workflow-entry",
+  "fundraising-opportunity": "fundraising-opportunity-view",
+  "event-registration-entry": "registration-entry",
+  "event-registration-signature-document": "registration-entry",
+  "event-registrant-waitlist-transition": "registrant-wait-list-move",
+  "event-item-occurrence": "calendar-event-item-occurrence-lava",
+  "mobile-cms-command": "shared-fields-obsidian-and-mobile-requests",
+  "mobile-cms-content": "shared-fields-obsidian-and-mobile-requests",
+  "disc-assessment": "disc",
+  "check-in-label-field-definition": "check-in-person-label",
+  "check-in-label-field-source-directory": "check-in-person-label",
+  "check-in-label-person-field-sources": "check-in-person-label",
+};
+
 function oldLavaPlace(context: string): string[] {
   const label = /^check-in-label-(person-location|person|family|attendance|checkout)-dynamic-text$/.exec(context)?.[1];
   if (label) return [`lava/check-in-${label}-label`];
-  const known: Record<string, string> = {
-    "global-lava-helper-common": "lava/shared-fields-web-pages",
-    "global-request-context-common": "lava/shared-fields-obsidian-and-mobile-requests",
-    "workflow-action-component-merge-fields": "lava/shared-fields-workflow-actions",
-    "communication-recipient-merge-values": "lava/shared-fields-communications",
-  };
-  const base = context.replace(/-(?:lava-)?template$|-assessment-template$/, "");
-  return [known[context] ?? "", `lava/${base}`, `lava/${base}-obsidian`, `lava/${base}-webforms`, `lava/${base.replace(/^mobile-/, "")}-mobile-block`].filter(Boolean);
+  const base = context.replace(/-(?:lava-)?template$/, "").replace(/^cms-/, "").replace(/^(transaction-entry)-.*$/, "$1");
+  const known = OLD_PLACES[base];
+  if (known) return blockForms(known);
+  return [...(context.endsWith("-lava-template") ? blockForms(`${base}-lava`) : []), ...(base.startsWith("mobile-") ? [`lava/${base.slice(7)}-mobile-block`, `lava/${base.slice(7)}`] : []), ...blockForms(base)];
 }

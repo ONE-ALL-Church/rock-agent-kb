@@ -52,7 +52,8 @@ Each record names its source.
 | from Rock's training or team talks | Said by the Rock team, summarized here |
 | written by AI from the cited sources | A summary. Follow its links to check it |
 | from a church; not official | It worked for one church. Test it on your system |
-| a community report; not confirmed | An issue or an idea. It may be wrong |
+| from a user; not confirmed | A bug report. It may be wrong, or it may be about another version |
+| a wish from a user, not a feature | An idea. It says what somebody wants, not what Rock can do |
 
 Rock's [own documentation](https://community.rockrms.com/documentation) comes first for how a feature works.
 

@@ -1,6 +1,6 @@
 /** Record pages for people. The record text is Markdown; everything in it is escaped before it is formatted. */
 import type { Card } from "../core/search.ts";
-import { factLine } from "./answer.ts";
+import { factLine, heading } from "./answer.ts";
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (char) => ESCAPES[char] ?? char);
@@ -132,7 +132,7 @@ ${markdownToHtml(text)}
 }
 
 export function recordMarkdown(card: Card, text: string): string {
-  return `# ${card.title}\n\n${factLine(card)}\nSource: ${card.url}\nId: ${card.id}\n\n${text}\n`;
+  return `# ${heading(card)}\n\n${factLine(card)}\nSource: ${card.url}\nId: ${card.id}\n\n${text}\n`;
 }
 
 export function messagePage(title: string, message: string): string {

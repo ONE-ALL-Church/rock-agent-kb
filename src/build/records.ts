@@ -8,6 +8,7 @@ import type { LavaWordRow, ModelMapRow, PlaceRow } from "../collect/lava/source.
 import type { ReleaseNote, ReleaseRow } from "../collect/releases.ts";
 import { AREAS, findArea } from "../core/areas.ts";
 import type { KbRecord, Trust } from "../core/record.ts";
+import { visibleText } from "../core/text.ts";
 import { compareVersionText } from "../core/versions.ts";
 import { readPages, readRows, strings } from "./load.ts";
 
@@ -38,8 +39,11 @@ export type Collected = {
   words: LavaWordRow[];
 };
 
+/** Strangers write the titles on public websites, so characters that nobody can see go first. In knowledge/, a person has to repair the file. */
+const visible = (_: string, value: unknown): unknown => (typeof value === "string" ? visibleText(value) : value);
+
 export function readCollected(folder: string): Collected {
-  const read = <T>(name: string) => readRows<T>(join(folder, `${name}.jsonl`));
+  const read = <T>(name: string) => readRows<T>(join(folder, `${name}.jsonl`), visible);
   return { issues: read("issues"), ideas: read("ideas"), releases: read("releases"), pages: read("pages"), recipes: read("recipes"), lava: read("lava"), models: read("models"), words: read("words") };
 }
 
@@ -300,17 +304,20 @@ function modelRecords(rows: readonly ModelMapRow[], places: readonly PlaceRow[])
   });
 }
 
+/** The release that describes a property: the one that describes the model, or the newest one that has the property. */
+const propertyVersion = (row: ModelMapRow, property: ModelMapRow["properties"][number]): string => (property.in && !property.in.includes(row.version) ? (property.in.at(-1) ?? row.version) : row.version);
+
 /** One small record per property, so "where is the nickname stored" finds Person.NickName. */
 function propertyRecords(rows: readonly ModelMapRow[]): KbRecord[] {
   return rows.flatMap((row) => row.properties.filter((property) => !COMMON_PROPERTIES.has(property.name)).map((property): KbRecord => ({
     id: `${row.id}.${property.name.toLowerCase()}`,
     kind: "model",
     title: `${row.name}.${property.name}`,
-    url: row.url,
+    url: property.url ?? row.url,
     areas: row.areas,
     trust: "source",
-    facts: { version: row.version, rock: property.in ?? row.versions, type: "property" },
-    text: `${propertyLine(property).slice(2)}\n\n${property.lava ? `In Lava: \`{{ ${row.name}.${property.name} }}\`.` : "Lava cannot read it."} ${property.column ? `In SQL: \`[${row.table ?? row.name}].[${property.name}]\`.` : "It is not a column, so SQL cannot use it."}${property.to ? ` It leads to the ${property.to} model.` : ""}\n\nPart of ${row.id}. Read from Rock ${row.version}.`,
+    facts: { version: propertyVersion(row, property), rock: property.in ?? row.versions, type: "property" },
+    text: `${propertyLine(property).slice(2)}\n\n${property.lava ? `In Lava: \`{{ ${row.name}.${property.name} }}\`.` : "Lava cannot read it."} ${property.column ? `In SQL: \`[${row.table ?? row.name}].[${property.name}]\`.` : "It is not a column, so SQL cannot use it."}${property.to ? ` It leads to the ${property.to} model.` : ""}\n\nPart of ${row.id}. Read from Rock ${propertyVersion(row, property)}.${property.in && !property.in.includes(row.version) ? ` Rock ${row.version} does not have it.` : ""}`,
     body: property.about,
     keys: `property ${property.values?.map((value) => value.split("=")[0]).join(" ") ?? ""}`,
   })));
@@ -348,7 +355,7 @@ function issueRecords(rows: readonly IssueRow[], releases: readonly ReleaseRow[]
       url,
       areas: row.areas,
       trust: "report",
-      facts: { state, product: row.product, reported: row.reported, fixed, date: row.updated, ...(row.type ? { type: row.type } : {}) },
+      facts: { state, product: row.product, reported: row.reported, fixed, date: row.updated, ...(row.confirmed && row.state === "open" ? { confirmed: true } : {}), ...(row.type ? { type: row.type } : {}) },
       text: lines.join("\n\n"),
       body: `${said[0]?.text ?? ""} ${row.fix?.text ?? ""} ${note?.body ?? ""}`.trim(),
       keys: `${row.number} ${row.words.join(" ")}`,

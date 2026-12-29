@@ -50,6 +50,12 @@ export function versionCovers(requested: Version, observed: Version): boolean {
   return requested.every((part, i) => part === (observed[i] ?? 0));
 }
 
+/** The Rock version that a question names, or null. "20 rooms" names none: a version has a dot, a "v", or a word in front of it. */
+export function versionIn(question: string): string | null {
+  const named = /\b(?:v|rock|versions?|releases?) ?v?(\d{2}(?:\.(?:\d{1,2}|x))?)\b/i.exec(question)?.[1] ?? /\b((?:1[4-9]|2\d)\.(?:\d{1,2}|x))\b/i.exec(question)?.[1];
+  return named?.replace(/\.x$/i, "") ?? null;
+}
+
 export type FixState = "fixed" | "likely-fixed" | "not-fixed" | "unknown";
 
 /**

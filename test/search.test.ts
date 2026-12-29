@@ -13,7 +13,7 @@ const ROWS: Row[] = [
   { id: "model/group.capacity", kind: "model", title: "Group.GroupCapacity", body: "The most members.", facts: { type: "property" } },
   { id: "idea/5", kind: "idea", title: "Dark mode for the check-in screens", body: "Check-in", facts: { state: "open", votes: 3 } },
   { id: "page/a", kind: "page", title: "Registration Templates", body: "event registration template fees", areas: ["event-registration"] },
-  ...Array.from({ length: 60 }, (_, i): Row => ({ id: `fact/other/${i}`, kind: "fact", title: `Registration lesson ${i}`, body: `Something about a registration and number ${i}.` })),
+  ...Array.from({ length: 90 }, (_, i): Row => ({ id: `fact/other/${i}`, kind: "fact", title: `Registration lesson ${i}`, body: `Something about a registration and number ${i}.` })),
 ];
 const cards = ROWS.map((row): Card => ({ url: "https://example.org", areas: ["check-in"], trust: "official", facts: {}, ...row }));
 const encoded = encodeIndex(buildIndex(ROWS.map((row) => ({ title: row.title, keys: row.keys ?? "", body: row.body }))));
@@ -55,6 +55,8 @@ test("a name that no record has makes the search unsure, and it says which", () 
   assert.equal(found.confident, false);
   assert.deepEqual(found.absent, ["Avery"]);
   assert.equal(ask("print a name tag label for a child").confident, true);
+  // The capitals of an everyday Rock word name nothing that could be missing.
+  assert.deepEqual(ask("How do I print a Name Tag for a Registration?").absent, []);
 });
 
 test("odd questions do not break it", () => {

@@ -1,9 +1,10 @@
 /** The tools of the service. MCP and the plain web API both use this list. */
 import { z } from "zod";
 import { AREAS, findArea } from "../core/areas.ts";
+import { privateInReport } from "../core/private.ts";
 import type { Kind } from "../core/record.ts";
 import { normalizeVersion } from "../core/versions.ts";
-import { answerFetch, answerSearch, KIND_LIST } from "./answer.ts";
+import { answerFetch, answerSearch, heading, KIND_LIST } from "./answer.ts";
 import { answerPlace, checkTemplate } from "./lava.ts";
 import type { Store } from "./store.ts";
 import { answerUpgrade } from "./upgrade.ts";
@@ -54,15 +55,15 @@ export const TOOLS: readonly Tool[] = [
     input: z.object({
       query: z.string().max(1000).default("").describe(`One question, an exact name (Group.Members), or an error text. ${PRIVATE_NOTE}`),
       kinds: z.array(z.enum(KIND_LIST as [Kind, ...Kind[]])).optional().describe("Only these kinds of record."),
-      area: z.string().optional().describe("Only this part of Rock, such as check-in, lava, or giving-finance."),
-      version: z.string().optional().describe("The Rock version in use, such as 18.4. Records that fit it come first."),
-      state: z.string().optional().describe('Only issues or ideas in this state, such as "open" or "fixed".'),
+      area: z.string().max(60).optional().describe("Only this part of Rock, such as check-in, lava, or giving-finance."),
+      version: z.string().max(20).optional().describe("The Rock version in use, such as 18.4. Records that fit it come first."),
+      state: z.string().max(40).optional().describe('Only issues or ideas in this state, such as "open" or "fixed".'),
       limit: z.number().int().min(1).max(20).default(6).describe("Number of results."),
     }),
     run: async ({ query, kinds, area, version, state, limit }, { store }) => {
       const found = area ? findArea(area) : null;
-      if (area && !found) return failed(`"${area}" is not a part of Rock that this knowledge base knows. Leave area out, or use one of these: ${areaList}.`);
-      if (version && !normalizeVersion(version)) return failed(`"${version}" is not a Rock version. Write it like 18.4.`);
+      if (area && !found) return failed(`This knowledge base does not know that area. Leave it out, or use one of these: ${areaList}.`);
+      if (version && !normalizeVersion(version)) return failed("That is not a Rock version. Write it like 18.4.");
       if (!query.trim() && !kinds?.length && !found && !state) return failed("Give a query, or a filter such as kinds, area, or state.");
       const answer = await answerSearch(store, query, { ...(kinds?.length ? { kinds } : {}), area: found?.id ?? null, version: version ?? null, state: state ?? null, limit });
       return {
@@ -70,7 +71,7 @@ export const TOOLS: readonly Tool[] = [
         found: answer.found,
         sure: answer.confident,
         area: answer.cards[0]?.card.areas[0] ?? "",
-        data: { sure: answer.confident, results: answer.cards.map(({ card, passage }) => ({ id: card.id, kind: card.kind, title: card.title, url: card.url, passage, areas: card.areas, trust: card.trust, facts: card.facts })) },
+        data: { sure: answer.confident, results: answer.cards.map(({ card, passage }) => ({ id: card.id, kind: card.kind, title: card.title, heading: heading(card), url: card.url, passage, areas: card.areas, trust: card.trust, facts: card.facts })) },
       };
     },
   }),
@@ -88,7 +89,12 @@ export const TOOLS: readonly Tool[] = [
       const special = ids.length === 1 ? specialPage(store, ids[0] ?? "") : null;
       if (special) return { text: special, found: 1, data: { records: [{ id: ids[0], text: special }] } };
       const answer = await answerFetch(store, ids, { find: find ?? null, from: from ?? 0 });
-      return { text: answer.text, found: answer.found, area: answer.records[0]?.card.areas[0] ?? "", data: { records: answer.records.map(({ card, text }) => ({ id: card.id, kind: card.kind, title: card.title, url: card.url, areas: card.areas, trust: card.trust, facts: card.facts, text })) } };
+      return {
+        text: answer.text,
+        found: answer.found,
+        area: answer.records[0]?.card.areas[0] ?? "",
+        data: { records: answer.records.map(({ card, text, next, matched }) => ({ id: card.id, kind: card.kind, title: card.title, heading: heading(card), url: card.url, areas: card.areas, trust: card.trust, facts: card.facts, text, ...(next === null ? {} : { next }), ...(matched === null ? {} : { matched }) })), missing: answer.missing },
+      };
     },
   }),
   tool({
@@ -98,7 +104,7 @@ export const TOOLS: readonly Tool[] = [
     readOnly: true,
     input: z.object({
       place: z.string().min(1).max(200).describe('The name of the place, such as "Group Finder" or "check-in person label".'),
-      version: z.string().optional().describe("The Rock version in use, such as 18.4."),
+      version: z.string().max(20).optional().describe("The Rock version in use, such as 18.4."),
     }),
     run: async ({ place, version }, { store }) => {
       const answer = await answerPlace(store, place, version ?? null);
@@ -113,10 +119,11 @@ export const TOOLS: readonly Tool[] = [
     input: z.object({
       template: z.string().min(1).max(LONGEST_TEMPLATE).describe("The whole template."),
       place: z.string().max(200).optional().describe('Where it runs, such as "Group Finder" or "communications".'),
+      version: z.string().max(20).optional().describe("The Rock version in use, such as 18.4. Without it, the newest release is used."),
       fields: z.array(z.string().max(80)).max(60).optional().describe("Names that your system adds, so that they are not reported."),
     }),
-    run: async ({ template, place, fields }, { store }) => {
-      const answer = await checkTemplate(store, template, { place: place ?? null, ...(fields ? { fields } : {}) });
+    run: async ({ template, place, version, fields }, { store }) => {
+      const answer = await checkTemplate(store, template, { place: place ?? null, version: version ?? null, ...(fields ? { fields } : {}) });
       return { text: answer.text, found: 1, area: "lava", data: { place: answer.place, findings: answer.findings } };
     },
   }),
@@ -128,7 +135,7 @@ export const TOOLS: readonly Tool[] = [
     input: z.object({
       from: z.string().max(20).describe("The version in use, such as 17.4."),
       to: z.string().max(20).default("latest").describe('The version to move to, such as 19.11, or "latest".'),
-      area: z.string().optional().describe("Only this part of Rock, for a complete list."),
+      area: z.string().max(60).optional().describe("Only this part of Rock, for a complete list."),
     }),
     run: async ({ from, to, area }, { store }) => {
       const answer = await answerUpgrade(store, from, to, area ?? null);
@@ -146,8 +153,8 @@ export const TOOLS: readonly Tool[] = [
       id: z.string().max(300).optional().describe("The id of the record."),
     }),
     run: async ({ problem, message, id }, { store, saveFeedback }) => {
-      const private_ = privateText(message);
-      if (private_) return failed(`The message seems to contain ${private_}. Nothing was stored. Remove it and send the report again.`);
+      const what = privateInReport(message);
+      if (what) return failed(`The message seems to contain ${what}. Nothing was stored. Remove it and send the report again.`);
       const record = id ? store.resolve(id) : -1;
       const result = await saveFeedback({ problem, message, record: record >= 0 ? store.card(record).id : "" });
       if (result === "too many") return failed("Too many reports in a short time. Try again in a minute.");
@@ -156,15 +163,6 @@ export const TOOLS: readonly Tool[] = [
     },
   }),
 ];
-
-/** Personal details do not belong in a public project's inbox. */
-export function privateText(text: string): string | null {
-  if (/\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b/i.test(text)) return "an email address";
-  if (/(?<![\d.-])\(?[2-9]\d{2}\)?[ .-][2-9]\d{2}[ .-]\d{4}(?![\d-])/.test(text)) return "a phone number";
-  if (/\b(?:gh[pousr]_\w{20,}|sk-[\w-]{20,}|eyJ[\w-]{20,}\.[\w-]{20,}|AKIA[0-9A-Z]{16})\b/.test(text)) return "a key or token";
-  if (/\b(?:password|pwd|api[ _-]?key|secret)\s*[:=]\s*\S{6,}/i.test(text)) return "a password";
-  return null;
-}
 
 /** Pages about the service itself. */
 function specialPage(store: Store, id: string): string | null {

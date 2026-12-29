@@ -65,19 +65,24 @@ export function parseDelta(text: string): { type: string; id: string; value: str
     const lengthEnd = text.indexOf("|", at);
     const typeEnd = text.indexOf("|", lengthEnd + 1);
     const idEnd = text.indexOf("|", typeEnd + 1);
-    const length = Number(text.slice(at, lengthEnd) || "x");
-    if (lengthEnd < 0 || typeEnd < 0 || idEnd < 0 || !Number.isInteger(length)) throw new SourceError("The community site sent an unexpected reply");
+    const digits = text.slice(at, lengthEnd);
+    // A negative length would send this loop back to the start.
+    if (lengthEnd < 0 || typeEnd < 0 || idEnd < 0 || !/^\d{1,9}$/.test(digits)) throw new SourceError("The community site sent an unexpected reply");
+    const length = Number(digits);
     records.push({ type: text.slice(lengthEnd + 1, typeEnd), id: text.slice(typeEnd + 1, idEnd), value: text.slice(idEnd + 1, idEnd + 1 + length) });
     at = idEnd + length + 2;
   }
   return records;
 }
 
+/** The character with this code, or nothing when there is no such character. */
+const character = (code: number): string => (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? "" : String.fromCodePoint(code));
+
 /** Visible text on one line, with character codes decoded. */
 export function cleanText(text: string): string {
   return text
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_, code: string) => character(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => character(Number.parseInt(code, 16)))
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
     .replace(/\s+/g, " ")
     .trim();

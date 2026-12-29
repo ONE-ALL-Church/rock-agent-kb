@@ -22,7 +22,7 @@ export const TRUST = {
   training: "from Rock's training or team talks",
   guide: "written by AI from the cited sources",
   church: "from a church; not official",
-  report: "a community report; not confirmed",
+  report: "from a user; not confirmed",
 } as const;
 
 export type Trust = keyof typeof TRUST;
@@ -30,6 +30,8 @@ export type Trust = keyof typeof TRUST;
 export type Facts = {
   /** Issues and ideas. */
   state?: string;
+  /** The Rock team confirmed the issue. */
+  confirmed?: boolean;
   /** Rock releases in which an issue was reported. */
   reported?: string[];
   /** Rock releases that contain the fix. */

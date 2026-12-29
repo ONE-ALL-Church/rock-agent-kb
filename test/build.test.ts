@@ -3,16 +3,18 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { checkRecords, privateDetails } from "../src/build/check.ts";
+import { checkRecords, leaveOut } from "../src/build/check.ts";
+import { privateDetails, privateInReport } from "../src/core/private.ts";
 import { changeList } from "../src/build/extras.ts";
 import { checkKnowledge } from "../src/build/knowledge.ts";
-import { buildRecords, type Collected } from "../src/build/records.ts";
+import { buildRecords, readCollected, type Collected } from "../src/build/records.ts";
 import { toRow } from "../src/collect/releases.ts";
 import { AREAS } from "../src/core/areas.ts";
 import type { KbRecord } from "../src/core/record.ts";
 import { attention, upgradePair } from "../src/worker/upgrade.ts";
 
 const RECORD: KbRecord = { id: "fact/a/b", kind: "fact", title: "A title", url: "https://community.rockrms.com/x", areas: ["groups"], trust: "official", facts: {}, text: "Some text." };
+const EMPTY: Collected = { issues: [], ideas: [], releases: [], pages: [], recipes: [], lava: [], models: [], words: [] };
 const problems = (change: Partial<KbRecord>) => checkRecords([{ ...RECORD, ...change }], {}).map((entry) => entry.problem);
 
 test("a good record passes, and a broken one says why", () => {
@@ -25,17 +27,55 @@ test("a good record passes, and a broken one says why", () => {
 });
 
 test("private details stop the build, and the message does not repeat them", () => {
-  const secrets = ["Write to jane.doe@realchurch.org", "Call (909) 234-7788", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "Server=x;Password=hunter2hunter2;", "/Users/jane/project/file.ts", "-----BEGIN RSA PRIVATE KEY-----", "https://user:pass@host.example/x"];
+  const long = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const secrets = [
+    "Write to jane.doe@realchurch.org", "Write to jane@realchurch.church", "Write to jane@mail.realchurch.co.uk", "Call (909) 234-7788", "Call 909-234-7788", "+1 909 234 7788", "My cell is 9092347788", `ghp_${long}`, `github_pat_${long}`,
+    `sk_live_${long}`, `xoxb-1234567890-${long}`, `AIza${long}`, `SG.${long}.${long}`, `eyJ${long}.eyJ${long}.${long}`, `https://hooks.slack.com/services/T000/B000/${long}`, `AccountKey=${long}==;`, `https://x.blob.core.windows.net/a?sig=${long}`, `https://church.example/page?rckipid=${long}`,
+    "Server=x;Password=hunter2hunter2;", "/Users/jane/project/file.ts", "C:\\Users\\jane\\file.ts", "-----BEGIN RSA PRIVATE KEY-----", "https://user:pass@host.example/x",
+  ];
   for (const secret of secrets) {
     const found = problems({ text: `First line.\n${secret}` });
-    assert.equal(found.length, 1, secret);
+    assert.ok(found.length > 0, secret);
     assert.match(found[0] ?? "", /^contains .* in line 3$/);
     assert.ok(!found[0]?.includes(secret));
   }
-  assert.deepEqual(privateDetails("Ted Decker, ted@rocksolidchurchdemo.com, (623) 555-3323, you@example.org"), []);
+  assert.deepEqual(privateDetails("Ted Decker, ted@rocksolidchurchdemo.com, (623) 555-3323, you@example.org, version 19.11.2025, issue 6919, {{ 'Global' | Attribute:'OrganizationEmail' }}, Password=YourPassword;"), []);
+  // A report is free text, so it is read more strictly.
+  assert.equal(privateInReport("The api key is hunter2hunter2"), "a password");
+  assert.equal(privateInReport("The password field of the login block is described wrongly."), null);
 });
 
-const EMPTY: Collected = { issues: [], ideas: [], releases: [], pages: [], recipes: [], lava: [], models: [], words: [] };
+test("one odd public record is left out, and a problem in a reviewed file stops the build", () => {
+  const issue = (n: number, title = "A title"): KbRecord => ({ ...RECORD, id: `issue/${n}`, kind: "issue", title });
+  const one = leaveOut(checkRecords([issue(1), issue(2, "Mail jane.doe@realchurch.org")], {}));
+  assert.deepEqual([[...one.out], one.serious], [["issue/2"], []]);
+  assert.equal(leaveOut(checkRecords([RECORD, { ...RECORD, id: "fact/c", title: "Mail jane.doe@realchurch.org" }], {})).serious.length, 1);
+  const many = leaveOut(checkRecords(Array.from({ length: 40 }, (_, i) => issue(i, "")), {}));
+  assert.equal(many.out.size, 0);
+  assert.match(many.serious[0]?.problem ?? "", /40 collected records have problems/);
+  // Fewer records than expected is never a detail.
+  assert.equal(leaveOut(checkRecords([issue(1)], { idea: 5 })).serious.length, 1);
+});
+
+test("text that nobody can see is removed from public records and refused in reviewed ones", () => {
+  const hidden = `Label${String.fromCodePoint(0xe0049, 0xe0067, 0xe006e)} prints\u200b twice\u202e`;
+  const folder = mkdtempSync(join(tmpdir(), "data-"));
+  writeFileSync(join(folder, "ideas.jsonl"), `${JSON.stringify({ id: "idea/1", number: 1, title: hidden, url: "https://community.rockrms.com/ideas/1", category: "Core", status: "open", votes: 1, release: null, submitted: null, areas: ["groups"] })}\n`);
+  assert.equal(readCollected(folder).ideas[0]?.title, "Label prints twice");
+  rmSync(folder, { recursive: true });
+  assert.match(problems({ text: hidden })[0] ?? "", /nobody can see/);
+});
+
+test("a property that the described release lacks names the release that has it", () => {
+  const property = (name: string, more: object = {}) => ({ name, type: "string", about: "", lava: true, column: true, required: false, ...more });
+  const model = { id: "model/group", name: "Group", domain: "Group", table: "Group", about: "People.", file: "x.cs", version: "19.11", versions: ["18.10", "19.11", "20.0"], url: "https://github.com/a/19", areas: ["groups"], properties: [property("Name"), property("Style", { in: ["20.0"], url: "https://github.com/a/20" })] };
+  const records = buildRecords("no-such-folder", { ...EMPTY, models: [model] as unknown as Collected["models"] });
+  const style = records.find((record) => record.id === "model/group.style");
+  assert.deepEqual([style?.url, style?.facts.version, style?.facts.rock], ["https://github.com/a/20", "20.0", ["20.0"]]);
+  assert.match(style?.text ?? "", /Read from Rock 20\.0\. Rock 19\.11 does not have it\./);
+  assert.equal(records.find((record) => record.id === "model/group.name")?.facts.version, "19.11");
+});
+
 const note = (html: string, issues: number[] = []) => ({ type: "fixed", category: "Check-in", html, issues });
 
 test("the same change in two releases is one record, and the version overview names the live release", () => {
