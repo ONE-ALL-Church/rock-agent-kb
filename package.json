@@ -22,6 +22,7 @@
     "test": "node --test \"test/*.test.ts\"",
     "score": "node eval/score.ts",
     "try": "node src/check/try.ts",
+    "check:build": "npm run knowledge && npm run types && npm run build && npm run try",
     "check": "npm run knowledge && npm run types && npm run build && npm test && npm run score -- --gate && npm run try",
     "dev": "wrangler dev --local"
   },

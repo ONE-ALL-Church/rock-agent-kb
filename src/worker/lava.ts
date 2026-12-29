@@ -14,14 +14,11 @@ const ALSO_CALLED: readonly [RegExp, string][] = [
   [/^(?:an? )?(?:web ?pages?|pages?|web ?forms? blocks?|html content)$/i, "lava/shared-fields-web-pages"],
   [/^(?:an? )?(?:obsidian blocks?|mobile blocks?|mobile pages?)$/i, "lava/shared-fields-obsidian-and-mobile-requests"],
 ];
-/** Words that say nothing about which place it is. */
-const FILLER = new Set(["block", "lava", "template", "field", "mergefield", "merge", "view"]);
-
-const wordsOf = (title: string, all = false): Set<string> => {
-  const words = tokenize(title.replace(/: Lava merge fields$/, "")).filter((token) => !token.part).map((token) => token.term);
-  const telling = words.filter((word) => !FILLER.has(word));
-  return new Set(all || telling.length === 0 ? words : telling);
-};
+/** Words around a name that are not part of it: "the Group Finder block". */
+const AROUND = /^(?:the|a|an|my|our)\s+|\s+(?:web ?forms block|obsidian block|blocks?|lava template|templates?|(?:lava )?merge ?fields?)$/gi;
+const wordsOf = (title: string): Set<string> => new Set(tokenize(title.replace(/: Lava merge fields$/, "")).filter((token) => !token.part).map((token) => token.term));
+/** Most blocks are web blocks, so one of them comes first unless the name says something else. */
+const formOf = (type: string | undefined, name: string): number => (type === "web block" ? 0 : /\b(?:mobile|tv|roku)\b/i.test(name) ? -1 : type === "mobile block" ? 2 : type === "tv block" ? 3 : 1);
 
 export type Found = { ids: string[]; /** False when the first place only resembles the name. */ exact: boolean };
 
@@ -32,14 +29,18 @@ export function findPlaces(store: Store, place: string, limit = 6, version?: str
   if (name.toLowerCase().startsWith("lava/") && isLava(name.toLowerCase())) return { ids: [name.toLowerCase()], exact: true };
   const line = parseVersion(version ?? store.meta.rock.newestStable)?.[0];
   const fits = (id: string) => (store.card(store.find(id)).facts.rock ?? []).some((release) => parseVersion(release)?.[0] === line);
-  const byFit = (a: string, b: string) => Number(fits(b)) - Number(fits(a));
-  const named = candidateIds(name).filter((id) => id.startsWith("lava/") && isLava(id)).sort(byFit);
-  if (named.length > 0) return { ids: named.slice(0, limit), exact: true };
-  const also = ALSO_CALLED.find(([pattern]) => pattern.test(name))?.[1];
-  if (also && isLava(also)) return { ids: [also], exact: true };
+  const type = (id: string) => store.card(store.find(id)).facts.type;
+  const byFit = (a: string, b: string) => Number(fits(b)) - Number(fits(a)) || formOf(type(a), name) - formOf(type(b), name);
+  const plain = name.replace(AROUND, "").replace(AROUND, "").trim();
+  for (const form of new Set([name, plain, ...(/^[a-z0-9-]+$/.test(name) ? [`lava_context:${name}`] : [])])) {
+    const named = [...new Set(candidateIds(form).filter((id) => id.startsWith("lava/") && isLava(id)))].sort(byFit);
+    if (named.length > 0) return { ids: named.slice(0, limit), exact: true };
+    const also = ALSO_CALLED.find(([pattern]) => pattern.test(form))?.[1];
+    if (also && isLava(also)) return { ids: [also], exact: true };
+  }
 
   // The same words in any order, then the most words in common.
-  const wanted = wordsOf(name);
+  const wanted = wordsOf(plain);
   const scored: { id: string; score: number }[] = [];
   for (const { id, words } of placeTitles(store)) {
     const shared = [...wanted].filter((word) => words.has(word)).length;
@@ -104,10 +105,17 @@ export async function checkTemplate(store: Store, template: string, options: Che
   const release = facts.releases.filter((entry) => parseVersion(entry)?.[0] === line).at(-1) ?? store.meta.rock.newestStable;
   const findings = checkLava(template, facts, place, options.fields ?? [], release);
   const count = (level: Finding["level"]) => findings.filter((finding) => finding.level === level).length;
-  const where = place ? ` for ${place.title} (${id}${found?.exact ? "" : ", the closest match"})` : options.place ? `. No place matches "${options.place}", so merge field names were not checked` : ". No place was given, so merge field names were not checked";
+  const where = place ? ` for ${place.title} (${id}${found?.exact ? "" : ", the closest match"})` : options.place ? `. No place matches "${shorten(options.place, 60)}", so merge field names were not checked` : ". No place was given, so merge field names were not checked";
   const head = findings.length === 0 ? `No problems found${where}.` : `${plural(count("error"), "error")}, ${plural(count("warning"), "warning")}, ${plural(count("note"), "note")}${where}.`;
-  const lines = findings.slice(0, SHOWN_FINDINGS).map((finding) => `- line ${finding.line}, ${finding.level}: ${finding.message}`);
-  if (findings.length > SHOWN_FINDINGS) lines.push(`- ... and ${findings.length - SHOWN_FINDINGS} more`);
+  const lines: string[] = [];
+  let size = 0;
+  for (const finding of findings) {
+    const line = `- line ${finding.line}, ${finding.level}: ${shorten(finding.message, 600)}`;
+    size += line.length + 1;
+    if (lines.length >= SHOWN_FINDINGS || size > MOST_CHARACTERS - 1000) break;
+    lines.push(line);
+  }
+  if (findings.length > lines.length) lines.push(`- ... and ${findings.length - lines.length} more`);
   return { findings, place: id ?? null, text: `${head}${lines.length > 0 ? `\n\n${lines.join("\n")}` : ""}\n\nThis checks names and structure against the source of Rock ${release}. It does not run the template, so test it on your own system.` };
 }
 

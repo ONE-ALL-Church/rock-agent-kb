@@ -13,7 +13,7 @@ import { compareVersionText, normalizeVersion } from "../../core/versions.ts";
 import { SourceError } from "../http.ts";
 import { findLanguage, type LavaWord } from "./language.ts";
 import { findModels, type ModelProperty, type ModelRow } from "./models.ts";
-import { findPlaces, uniqueIds, type LavaField, type LavaPlace, type LavaTemplate, type SourceFile } from "./places.ts";
+import { blockTypes, findPlaces, uniqueIds, type LavaField, type LavaPlace, type LavaTemplate, type SourceFile } from "./places.ts";
 
 const REPOSITORY = "https://github.com/SparkDevNetwork/Rock.git";
 const FOLDERS = ["/Rock/**/*.cs", "/Rock.Blocks/**/*.cs", "/RockWeb/Blocks/**/*.cs", "/RockWeb/App_Code/**/*.cs", "/Rock.Lava*/**/*.cs", "/Rock.Rest/**/*.cs", "/Rock.Enums/**/*.cs", "/Rock.Common/**/*.cs"];
@@ -26,7 +26,7 @@ type Seen<T> = T & {
   /** Releases that have it, when not all of the ones read do. */
   in?: string[];
 };
-export type PlaceRow = Omit<LavaPlace, "id" | "key" | "templates"> & { id: string; version: string; versions: string[]; url: string; areas: string[]; templates: (Omit<LavaTemplate, "fields"> & { fields: Seen<LavaField>[] })[] };
+export type PlaceRow = Omit<LavaPlace, "id" | "key" | "templates"> & { id: string; version: string; versions: string[]; /** Releases that have the block without any Lava, and those that keep it only as an old version. */ plain?: string[]; old?: string[]; url: string; areas: string[]; templates: (Omit<LavaTemplate, "fields"> & { fields: Seen<LavaField>[] })[] };
 export type ModelMapRow = Omit<ModelRow, "properties"> & { version: string; versions: string[]; url: string; areas: string[]; properties: (Seen<ModelProperty> & { /** Where to read it, when the described release does not have it. */ url?: string })[] };
 export type LavaWordRow = LavaWord & { version: string; versions: string[]; url: string };
 
@@ -78,7 +78,7 @@ export function readRockSource(folder: string, only?: readonly string[]): Source
     git("checkout", "-q", "--force", release.tag);
     const files = readFiles(folder);
     if (files.length < 3000) throw new SourceError(`Rock ${release.tag} had only ${files.length} source files`);
-    return { release, places: findPlaces(files), models: findModels(files), words: findLanguage(files) };
+    return { release, places: findPlaces(files), models: findModels(files), words: findLanguage(files), blocks: blockTypes(files) };
   });
   return {
     releases,
@@ -136,11 +136,14 @@ function mergeItems<I>(all: readonly { version: string; items: readonly I[] }[],
   return [...seen.values()].map(({ item, versions }) => (versions.length === all.length ? (item as Seen<I>) : { ...item, in: versions }));
 }
 
-type Facts = { release: Release; places: LavaPlace[]; models: ModelRow[] };
+type Facts = { release: Release; places: LavaPlace[]; models: ModelRow[]; blocks: ReturnType<typeof blockTypes> };
 
 function mergePlaces(facts: readonly Facts[]): PlaceRow[] {
   // The same place in several releases is found by its key. Ids are given afterwards, so they do not depend on the release.
-  const merged = mergeRows(facts.map(({ release, places }) => ({ release, rows: places.map((place): LavaPlace => ({ ...place, id: place.key })) })));
+  // Two blocks in one part of Rock can have the same class name. Then the file tells them apart, in every release.
+  const twice = new Set(facts.flatMap(({ places }) => [...Map.groupBy(places, (place) => place.key)].filter(([, same]) => same.length > 1).map(([key]) => key)));
+  const keyOf = (place: LavaPlace) => (twice.has(place.key) ? `${place.key}@${place.file}` : place.key);
+  const merged = mergeRows(facts.map(({ release, places }) => ({ release, rows: places.map((place): LavaPlace => ({ ...place, key: keyOf(place), id: keyOf(place) })) })));
   const named = uniqueIds<LavaPlace>(merged.map((entry) => entry.row).sort((a, b) => (a.key < b.key ? -1 : 1)));
   const ids = new Map(named.map((place) => [place.key, place.id]));
   return merged.map(({ row: { key, ...row }, version, versions, tag, all }): PlaceRow => {
@@ -152,7 +155,10 @@ function mergePlaces(facts: readonly Facts[]): PlaceRow[] {
       if (!main || (main.version !== version && row.templates.length > 0)) return [];
       return [{ ...main.template, fields: mergeItems(found.map((entry) => ({ version: entry.version, items: entry.template.fields })), main.version, (field) => field.key) }];
     });
-    return { ...row, id: `lava/${ids.get(key) ?? row.id}`, version, versions, url: fileUrl(tag, row.file, row.templates[0]?.line), areas: placeAreas(row), templates };
+    const elsewhere = facts.filter(({ release }) => !versions.includes(release.version)).map(({ release, blocks }) => ({ version: release.version, block: blocks.get(row.guid ?? "") }));
+    const plain = elsewhere.filter(({ block }) => block && !block.lava).map((entry) => entry.version);
+    const old = elsewhere.filter(({ block }) => block?.lava && block.obsolete).map((entry) => entry.version);
+    return { ...row, id: `lava/${ids.get(key) ?? row.id}`, version, versions, ...(plain.length > 0 ? { plain } : {}), ...(old.length > 0 ? { old } : {}), url: fileUrl(tag, row.file, row.templates[0]?.line), areas: placeAreas(row), templates };
   }).sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 

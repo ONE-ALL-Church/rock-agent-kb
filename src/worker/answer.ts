@@ -141,7 +141,7 @@ export async function answerFetch(store: Store, references: readonly string[], o
 }
 
 function missingText(store: Store, reference: string): string {
-  const close = store.search(reference.replace(/[/_:#.-]+/g, " "), { limit: 3 }).hits.map((hit) => `${hit.card.id} (${hit.card.title})`);
+  const close = store.search(reference.replace(/[/_:#.-]+/g, " "), { limit: 3 }).hits.map((hit) => `${hit.card.id} (${heading(hit.card)})`);
   return `No record "${shorten(reference, 100)}".${close.length > 0 ? ` Close matches: ${close.join("; ")}.` : ""}`;
 }
 

@@ -22,6 +22,8 @@ export type ReleaseRow = {
   date: string | null;
   /** Rock's own words, such as "Released" or "Alpha". */
   status: string | null;
+  /** Rock offers it for live systems. Null when the list does not say. */
+  live: boolean | null;
   /** Smallest Rock version a mobile shell needs. */
   needs: string | null;
   notes: ReleaseNote[];
@@ -31,7 +33,7 @@ const API = "https://www.rockrms.com/api/v2/lava-app/1";
 const HEADERS = { "x-helix-csrf-protection": "true" };
 
 type RawNote = { type?: unknown; category?: unknown; html?: unknown; issues?: unknown };
-type RawRelease = { version?: unknown; display?: unknown; releaseDate?: unknown; status?: unknown; minimumRock?: unknown; total?: unknown; notes?: RawNote[] };
+type RawRelease = { version?: unknown; display?: unknown; releaseDate?: unknown; status?: unknown; isProduction?: unknown; minimumRock?: unknown; total?: unknown; notes?: RawNote[] };
 
 export async function collectReleases(): Promise<ReleaseRow[]> {
   const [core, mobile] = await Promise.all([collectCore(), collectMobile()]);
@@ -48,8 +50,9 @@ async function collectCore(): Promise<ReleaseRow[]> {
     const release = await fetchJson<RawRelease>(`${app}/version?version=${encodeURIComponent(version)}`, { headers: HEADERS });
     // A release that is still being written can be a few notes behind its own summary.
     const given = release.notes?.length ?? 0;
-    if (typeof summary.total === "number" && given < summary.total * 0.9) throw new SourceError(`Release ${version} lists ${summary.total} notes but returned ${given}`);
-    return toRow("core", version, version, release);
+    const listed = Number(summary.total);
+    if (listed > 0 && given < listed * 0.9) throw new SourceError(`Release ${version} lists ${listed} notes but returned ${given}`);
+    return toRow("core", version, version, { ...release, isProduction: summary.isProduction });
   });
 }
 
@@ -65,11 +68,18 @@ const versionOf = (product: "core" | "mobile", text: string): string | null => {
   return version && /^\d[\w. -]{0,30}$/.test(version) ? version : null;
 };
 
-/** Leaves out an entry whose name is not a version. A few are a mistake on the website; many mean that this reader is out of date. */
+/**
+ * Leaves out an old entry whose name is not a version, and says so. The newest
+ * releases must be readable: without them, the answers would be out of date.
+ */
 function readable(releases: readonly RawRelease[], name: (release: RawRelease) => string, product: "core" | "mobile"): RawRelease[] {
-  const good = releases.filter((release) => versionOf(product, name(release)));
-  if (releases.length - good.length > 3) throw new SourceError(`${releases.length - good.length} ${product} releases have no readable version`);
-  return good;
+  return releases.filter((release, place) => {
+    if (versionOf(product, name(release))) return true;
+    const problem = `"${name(release).slice(0, 30)}" is not a ${product} version`;
+    if (place < 10) throw new SourceError(problem);
+    console.log(`${process.env.GITHUB_ACTIONS ? "::warning title=A release was left out::" : "Left out: "}${problem}`);
+    return false;
+  });
 }
 
 export function toRow(product: "core" | "mobile", raw: string, display: string, release: RawRelease): ReleaseRow {
@@ -96,6 +106,7 @@ export function toRow(product: "core" | "mobile", raw: string, display: string, 
     version,
     date: isoDate(release.releaseDate),
     status: typeof release.status === "string" && release.status.trim() ? release.status.trim() : null,
+    live: typeof release.isProduction === "boolean" ? release.isProduction : null,
     needs: typeof release.minimumRock === "string" ? normalizeVersion(release.minimumRock) : null,
     notes,
   };

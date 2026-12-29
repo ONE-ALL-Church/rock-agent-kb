@@ -8,8 +8,9 @@ import type { LavaWordRow, ModelMapRow, PlaceRow } from "../collect/lava/source.
 import type { ReleaseNote, ReleaseRow } from "../collect/releases.ts";
 import { AREAS, findArea } from "../core/areas.ts";
 import type { KbRecord, Trust } from "../core/record.ts";
+import { privateDetails } from "../core/private.ts";
 import { visibleText } from "../core/text.ts";
-import { compareVersionText } from "../core/versions.ts";
+import { compareVersionText, isLive } from "../core/versions.ts";
 import { readPages, readRows, strings } from "./load.ts";
 
 export const SITE = "https://rock-agent-kb.oneandall.church";
@@ -39,12 +40,22 @@ export type Collected = {
   words: LavaWordRow[];
 };
 
-/** Strangers write the titles on public websites, so characters that nobody can see go first. In knowledge/, a person has to repair the file. */
-const visible = (_: string, value: unknown): unknown => (typeof value === "string" ? visibleText(value) : value);
-
-export function readCollected(folder: string): Collected {
-  const read = <T>(name: string) => readRows<T>(join(folder, `${name}.jsonl`), visible);
-  return { issues: read("issues"), ideas: read("ideas"), releases: read("releases"), pages: read("pages"), recipes: read("recipes"), lava: read("lava"), models: read("models"), words: read("words") };
+/**
+ * Strangers write on public websites. So characters that nobody can see go
+ * first, and a text with private details becomes empty before anything is made
+ * from it. In knowledge/, a person has to repair the file instead.
+ */
+export function readCollected(folder: string, say: (message: string) => void = () => {}): Collected {
+  const read = <T>(name: string) =>
+    readRows<T>(join(folder, `${name}.jsonl`), (key, value) => {
+      if (typeof value !== "string") return value;
+      const text = visibleText(value);
+      const [found] = privateDetails(text);
+      if (found) say(`${name}: a "${key}" with ${found.what} is left out`);
+      return found ? "" : text;
+    });
+  const releases = read<ReleaseRow>("releases").map((row) => ({ ...row, notes: row.notes.filter((note) => note.text) }));
+  return { issues: read("issues"), ideas: read("ideas"), releases, pages: read("pages"), recipes: read("recipes"), lava: read("lava"), models: read("models"), words: read("words") };
 }
 
 export function buildRecords(knowledge: string, data: Collected): KbRecord[] {
@@ -438,8 +449,10 @@ function versionOverview(rows: readonly ReleaseRow[]): KbRecord {
     if (row.product === "core" && row.date && (!known || compareVersionText(row.version, known.version) > 0)) lines.set(line, row);
   }
   const newest = [...lines.values()].sort((a, b) => compareVersionText(b.version, a.version)).slice(0, 6);
-  const isTest = (row: ReleaseRow) => /alpha|beta|test/i.test(row.status ?? "");
-  const live = newest.find((row) => !isTest(row));
+  const live = newest.find(isLive);
+  // Rock marks the end of a line at its first release, not at its last one.
+  const ended = new Set(rows.filter((row) => row.product === "core" && /end of life/i.test(row.status ?? "")).map((row) => row.version.split(".")[0]));
+  const status = (row: ReleaseRow) => (ended.has(row.version.split(".")[0]) ? "End of Life" : (row.status ?? "no status given"));
   return {
     id: "release/versions",
     kind: "release",
@@ -448,7 +461,7 @@ function versionOverview(rows: readonly ReleaseRow[]): KbRecord {
     areas: ["system-admin-ops", "hosting-infrastructure"],
     trust: "official",
     facts: { version: live?.version ?? "", product: "core", date: live?.date ?? "", type: "release" },
-    text: `The newest release for a live system is Rock ${live?.version ?? "unknown"} (${live?.date ?? ""}).\n\n${newest.map((row) => `- Rock ${row.version}, ${row.date}: ${row.status ?? "no status given"}.${isTest(row) ? " Not for a live system." : ""}`).join("\n")}\n\nThe status is Rock's own. Lines that are supported get their fixes on the same day. Look at Rock's release timeline before you choose, and use kb_upgrade to see what changes between two versions.`,
+    text: `The newest release for a live system is Rock ${live?.version ?? "unknown"} (${live?.date ?? ""}).\n\n${newest.map((row) => `- Rock ${row.version}, ${row.date}: ${status(row)}.${isLive(row) ? "" : " Not for a live system."}`).join("\n")}\n\nThe status is Rock's own. Lines that are supported get their fixes on the same day. Look at Rock's release timeline before you choose, and use kb_upgrade to see what changes between two versions.`,
     body: "Which version of Rock should we run? What is the latest, newest, or current version? Is it stable and safe for our production server, or a test build such as alpha, beta, or pre-alpha? Which versions are still supported, and which reached end of life?",
     keys: "latest newest current stable supported production live version versions line status end of life alpha beta pre-alpha timeline",
   };

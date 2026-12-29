@@ -48,6 +48,11 @@ test("a damaged read never replaces good data", () => {
   assert.match(whyRefused("ideas", rows(500), rows(500, (i) => ({ id: `idea/${i + 100}` }))) ?? "", /100 of 500 known ideas are missing/);
   assert.match(whyRefused("ideas", rows(500), rows(500, () => ({ votes: 0 }))) ?? "", /"votes" is empty in 500 of the 500 ideas/);
   assert.match(whyRefused("ideas", rows(500), rows(500, () => ({ title: "Buy now" }))) ?? "", /500 of 500 known ideas say something else/);
+  // Release notes are counted one by one, and what this project adds to them does not matter.
+  const release = (i: number, change = (text: string) => text, areas = ["core"]) => ({ id: `release/${i}`, title: "", notes: Array.from({ length: 40 }, (_, n) => ({ text: change(`Note ${i} ${n}`), areas })) });
+  const releases = Array.from({ length: 150 }, (_, i) => release(i));
+  assert.equal(whyRefused("releases", releases, releases.map((_, i) => release(i, undefined, ["groups"]))), null);
+  assert.match(whyRefused("releases", releases, releases.map((_, i) => release(i, (text) => (i < 15 ? "Buy now" : text)))) ?? "", /600 of 6000 known notes/);
   const status = (i: number) => ({ status: i % 2 ? "planned" : "open" });
   assert.match(whyRefused("ideas", rows(500, status), rows(500, () => ({ status: "open" }))) ?? "", /250 of 500 known ideas say something else/);
 });
@@ -128,14 +133,17 @@ test("a busy website is asked again, and a missing page is not", async () => {
 });
 
 test("a release that comes without its notes is not saved", async () => {
-  const versions = Array.from({ length: 60 }, (_, i) => ({ version: i === 0 ? "soon" : `19.${i}`, total: 10 }));
+  const versions = Array.from({ length: 60 }, (_, i) => ({ version: i === 40 ? "soon" : `19.${i}`, total: i % 2 ? 10 : "10" }));
   const answer = (notes: number) => async (url: string | URL | Request) => {
     const reply = String(url).endsWith("/overview") ? { versions } : String(url).endsWith("/releases") ? { versions: Array.from({ length: 12 }, (_, i) => ({ version: `7.${i}` })) } : { notes: Array.from({ length: notes }, (_, i) => ({ type: "fixed", category: "Core", html: `Note ${i}` })) };
     return new Response(JSON.stringify(reply));
   };
   globalThis.fetch = answer(10) as typeof fetch;
-  // The entry "soon" is no version, so it is left out.
+  // An old entry without a readable version is left out.
   assert.equal((await collectReleases()).length, 59 + 12);
+  versions[1] = { version: "20.1 RC1", total: 10 };
+  await assert.rejects(collectReleases(), /"20\.1 RC1" is not a core version/);
+  versions[1] = { version: "19.1", total: 10 };
   globalThis.fetch = answer(4) as typeof fetch;
   await assert.rejects(collectReleases(), /lists 10 notes but returned 4/);
 });

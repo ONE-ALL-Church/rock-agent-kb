@@ -10,7 +10,7 @@ import { readRows } from "../src/build/load.ts";
 
 type Question = { id: string; set: "dev" | "test"; category: string; question: string };
 
-export type Score = { questions: number; useful: number; direct: number; ndcg: number; ungraded: number; confident: number; wrongly: number; offTopic: number; refused: number; milliseconds: number };
+export type Score = { graded: number; order: number; questions: number; useful: number; direct: number; ndcg: number; ungraded: number; confident: number; wrongly: number; offTopic: number; refused: number; milliseconds: number };
 
 const store = openBuild();
 const set = process.argv.includes("test") ? "test" : "dev";
@@ -20,7 +20,7 @@ const grades = new Map(readRows<{ q: string; grades: Record<string, number> }>("
 /** Discounted gain: a direct answer in first place counts most. */
 const gain = (list: readonly number[]) => list.reduce((sum, grade, i) => sum + (2 ** grade - 1) / Math.log2(i + 2), 0);
 
-const score: Score = { questions: 0, useful: 0, direct: 0, ndcg: 0, ungraded: 0, confident: 0, wrongly: 0, offTopic: 0, refused: 0, milliseconds: 0 };
+const score: Score = { graded: 0, order: 0, questions: 0, useful: 0, direct: 0, ndcg: 0, ungraded: 0, confident: 0, wrongly: 0, offTopic: 0, refused: 0, milliseconds: 0 };
 const lines: string[] = [];
 for (const { id, category, question } of questions) {
   const started = performance.now();
@@ -42,6 +42,10 @@ for (const { id, category, question } of questions) {
   score.useful += best >= 2 ? 1 : 0;
   score.direct += best >= 3 ? 1 : 0;
   score.ndcg += ideal > 0 ? gain(given) / ideal : 0;
+  // The same without the results that nobody has graded. New records then do no harm, but a worse order does.
+  const judged = result.hits.map((hit) => known[hit.card.id]).filter((grade) => grade !== undefined);
+  score.graded += Math.max(0, ...judged.slice(0, 3)) >= 2 ? 1 : 0;
+  score.order += ideal > 0 ? gain(judged.slice(0, 5)) / ideal : 0;
   if (best >= 2 && result.confident) score.confident += 1;
   if (best < 2 && result.confident) score.wrongly += 1;
   lines.push(`${id} best ${best}, ${result.confident ? "confident" : "not confident"}: ${question.slice(0, 90)}`);
@@ -53,17 +57,19 @@ console.log(`${set}: ${score.questions} questions
 useful record in the first 3   ${share(score.useful, score.questions)}
 direct answer in the first 3   ${share(score.direct, score.questions)}
 nDCG of the first 5            ${(score.ndcg / score.questions).toFixed(3)}
-results without a grade        ${score.ungraded} of ${score.questions * 5} (counted as useless)
+results without a grade        ${score.ungraded} of ${score.questions * 5} (counted as useless above)
+useful, graded results only    ${share(score.graded, score.questions)}
+nDCG, graded results only      ${(score.order / score.questions).toFixed(3)}
 says it is sure, and is right  ${share(score.confident, score.useful)} of the useful answers
 says it is sure, and is wrong  ${share(score.wrongly, score.questions - score.useful)} of the others
 off-topic questions refused    ${score.refused} of ${score.offTopic}
 time per search                ${(score.milliseconds / questions.length).toFixed(1)} ms`);
 
-// Results without a grade count as useless, so a good change can lower the numbers a little. A bad one lowers them a lot.
+// The gate looks at graded results only, so new records in the data cannot close it. A worse order of the known ones can.
 if (process.argv.includes("--gate")) {
   const problems = [
-    score.useful / score.questions < 0.76 ? "fewer than 76% of the questions find a useful record" : "",
-    score.ndcg / score.questions < 0.66 ? "the order of the results is below 0.66" : "",
+    score.graded / score.questions < 0.82 ? "fewer than 82% of the questions find a useful record" : "",
+    score.order / score.questions < 0.69 ? "the order of the results is below 0.69" : "",
     score.refused / score.offTopic < 0.88 ? "more than 12% of the off-topic questions get a sure answer" : "",
     score.confident / Math.max(1, score.useful) < 0.8 ? "fewer than 80% of the useful answers are given as sure" : "",
   ].filter(Boolean);

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AREAS, findArea } from "../core/areas.ts";
 import { privateInReport } from "../core/private.ts";
 import type { Kind } from "../core/record.ts";
+import { visibleText } from "../core/text.ts";
 import { normalizeVersion } from "../core/versions.ts";
 import { answerFetch, answerSearch, heading, KIND_LIST } from "./answer.ts";
 import { answerPlace, checkTemplate } from "./lava.ts";
@@ -23,7 +24,7 @@ export type Answer = {
   area?: string;
 };
 
-export type SaveFeedback = (row: { problem: string; message: string; record: string }) => Promise<"saved" | "too many" | "off">;
+export type SaveFeedback = (row: { problem: string; message: string; record: string }) => Promise<"saved" | "too many" | "full" | "off">;
 export type ToolContext = { store: Store; saveFeedback: SaveFeedback };
 
 export type Tool = {
@@ -152,13 +153,15 @@ export const TOOLS: readonly Tool[] = [
       message: z.string().min(10).max(1200).describe("What is wrong, and how you know. Give a public source when there is one."),
       id: z.string().max(300).optional().describe("The id of the record."),
     }),
-    run: async ({ problem, message, id }, { store, saveFeedback }) => {
+    run: async ({ problem, message: written, id }, { store, saveFeedback }) => {
+      // Clean it first: a hidden character inside an address would hide the address from the check.
+      const message = visibleText(written);
       const what = privateInReport(message);
       if (what) return failed(`The message seems to contain ${what}. Nothing was stored. Remove it and send the report again.`);
       const record = id ? store.resolve(id) : -1;
       const result = await saveFeedback({ problem, message, record: record >= 0 ? store.card(record).id : "" });
       if (result === "too many") return failed("Too many reports in a short time. Try again in a minute.");
-      if (result === "off") return failed("Reports cannot be stored right now. Open an issue at https://github.com/ONE-ALL-Church/rock-agent-kb/issues instead.");
+      if (result === "off" || result === "full") return failed("Reports cannot be stored right now. Open an issue at https://github.com/ONE-ALL-Church/rock-agent-kb/issues instead.");
       return { text: "Thank you. The report was stored for the people who run this knowledge base.", found: 1, data: { stored: true } };
     },
   }),

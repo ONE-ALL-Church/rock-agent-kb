@@ -17,6 +17,8 @@ const RECORD: KbRecord = { id: "fact/a/b", kind: "fact", title: "A title", url: 
 const EMPTY: Collected = { issues: [], ideas: [], releases: [], pages: [], recipes: [], lava: [], models: [], words: [] };
 const problems = (change: Partial<KbRecord>) => checkRecords([{ ...RECORD, ...change }], {}).map((entry) => entry.problem);
 
+const note = (html: string, issues: number[] = []) => ({ type: "fixed", category: "Check-in", html, issues });
+
 test("a good record passes, and a broken one says why", () => {
   assert.deepEqual(problems({}), []);
   assert.match(problems({ text: " " })[0] ?? "", /no text/);
@@ -29,7 +31,7 @@ test("a good record passes, and a broken one says why", () => {
 test("private details stop the build, and the message does not repeat them", () => {
   const long = "abcdefghijklmnopqrstuvwxyz0123456789";
   const secrets = [
-    "Write to jane.doe@realchurch.org", "Write to jane@realchurch.church", "Write to jane@mail.realchurch.co.uk", "Call (909) 234-7788", "Call 909-234-7788", "+1 909 234 7788", "My cell is 9092347788", `ghp_${long}`, `github_pat_${long}`,
+    "Write to jane.doe@realchurch.org", "Write to jane@realchurch.church", "Write to jane@mail.realchurch.co.uk", "Write to jane.doe@mygracechurch.org", "Write to jane@testimonychurch.org", `Authorization: Bearer ${long}`, `SK${"0123456789abcdef".repeat(2)}`, "Call (909) 234-7788", "Call 909-234-7788", "+1 909 234 7788", "My cell is 9092347788", `ghp_${long}`, `github_pat_${long}`,
     `sk_live_${long}`, `xoxb-1234567890-${long}`, `AIza${long}`, `SG.${long}.${long}`, `eyJ${long}.eyJ${long}.${long}`, `https://hooks.slack.com/services/T000/B000/${long}`, `AccountKey=${long}==;`, `https://x.blob.core.windows.net/a?sig=${long}`, `https://church.example/page?rckipid=${long}`,
     "Server=x;Password=hunter2hunter2;", "/Users/jane/project/file.ts", "C:\\Users\\jane\\file.ts", "-----BEGIN RSA PRIVATE KEY-----", "https://user:pass@host.example/x",
   ];
@@ -43,25 +45,37 @@ test("private details stop the build, and the message does not repeat them", () 
   // A report is free text, so it is read more strictly.
   assert.equal(privateInReport("The api key is hunter2hunter2"), "a password");
   assert.equal(privateInReport("The password field of the login block is described wrongly."), null);
+  assert.equal(privateInReport("The record says the client secret is required, but in Rock 19 it is optional."), null);
 });
 
 test("one odd public record is left out, and a problem in a reviewed file stops the build", () => {
   const issue = (n: number, title = "A title"): KbRecord => ({ ...RECORD, id: `issue/${n}`, kind: "issue", title });
-  const one = leaveOut(checkRecords([issue(1), issue(2, "Mail jane.doe@realchurch.org")], {}));
-  assert.deepEqual([[...one.out], one.serious], [["issue/2"], []]);
-  assert.equal(leaveOut(checkRecords([RECORD, { ...RECORD, id: "fact/c", title: "Mail jane.doe@realchurch.org" }], {})).serious.length, 1);
-  const many = leaveOut(checkRecords(Array.from({ length: 40 }, (_, i) => issue(i, "")), {}));
-  assert.equal(many.out.size, 0);
-  assert.match(many.serious[0]?.problem ?? "", /40 collected records have problems/);
-  // Fewer records than expected is never a detail.
-  assert.equal(leaveOut(checkRecords([issue(1)], { idea: 5 })).serious.length, 1);
+  const leave = (records: KbRecord[], least = {}) => leaveOut(records, checkRecords(records, least), least);
+  const one = leave([issue(1), issue(2, "")]);
+  assert.deepEqual([one.records.map((record) => record.id), one.serious], [["issue/1"], []]);
+  assert.equal(leave([RECORD, { ...RECORD, id: "fact/c", title: "Mail jane.doe@realchurch.org" }]).serious.length, 1);
+  // Many odd titles are left out as well, as long as enough good records remain.
+  const many = Array.from({ length: 100 }, (_, i) => issue(i, i < 40 ? "" : "Fine"));
+  assert.deepEqual([leave(many, { issue: 50 }).records.length, leave(many, { issue: 50 }).serious], [60, []]);
+  assert.match(leave(many, { issue: 70 }).serious[0]?.problem ?? "", /only 60 records; at least 70/);
+  // A model takes its properties with it.
+  const model = { ...RECORD, id: "model/x", kind: "model" as const, title: "" };
+  assert.equal(leave([RECORD, model, { ...model, id: "model/x.name", title: "X.Name", facts: { type: "property" } }]).records.length, 1);
 });
 
 test("text that nobody can see is removed from public records and refused in reviewed ones", () => {
-  const hidden = `Label${String.fromCodePoint(0xe0049, 0xe0067, 0xe006e)} prints\u200b twice\u202e`;
+  const hidden = `Label${String.fromCodePoint(0xe0049, 0xe0067, 0xe006e, 0xfe00, 0xfe0f, 0x3164)} prints\u200b twice\u202e`;
   const folder = mkdtempSync(join(tmpdir(), "data-"));
   writeFileSync(join(folder, "ideas.jsonl"), `${JSON.stringify({ id: "idea/1", number: 1, title: hidden, url: "https://community.rockrms.com/ideas/1", category: "Core", status: "open", votes: 1, release: null, submitted: null, areas: ["groups"] })}\n`);
   assert.equal(readCollected(folder).ideas[0]?.title, "Label prints twice");
+  // A text with private details is empty before anything is made from it, and the log does not repeat it.
+  const said: string[] = [];
+  const notes = [{ ...note("x"), text: "Mail jane.doe@realchurch.org", module: "Core", areas: ["groups"] }, { ...note("x"), text: "Fixed labels.", module: "Core", areas: ["groups"] }];
+  writeFileSync(join(folder, "releases.jsonl"), `${JSON.stringify({ id: "release/19.9", product: "core", version: "19.9", date: "2026-11-30", status: "Released", live: true, needs: null, notes })}\n`);
+  const read = readCollected(folder, (message) => said.push(message));
+  assert.deepEqual(read.releases[0]?.notes.map((entry) => entry.text), ["Fixed labels."]);
+  assert.doesNotMatch(JSON.stringify([changeList(read), buildRecords("no-such-folder", read)]), /jane/);
+  assert.deepEqual(said, ['releases: a "text" with an email address is left out']);
   rmSync(folder, { recursive: true });
   assert.match(problems({ text: hidden })[0] ?? "", /nobody can see/);
 });
@@ -76,7 +90,6 @@ test("a property that the described release lacks names the release that has it"
   assert.equal(records.find((record) => record.id === "model/group.name")?.facts.version, "19.11");
 });
 
-const note = (html: string, issues: number[] = []) => ({ type: "fixed", category: "Check-in", html, issues });
 
 test("the same change in two releases is one record, and the version overview names the live release", () => {
   const releases = [
@@ -91,6 +104,9 @@ test("the same change in two releases is one record, and the version overview na
   const overview = records.find((record) => record.id === "release/versions");
   assert.match(overview?.text ?? "", /newest release for a live system is Rock 19\.4/);
   assert.match(overview?.text ?? "", /Rock 20\.0, 2026-07-01: Alpha Testing\. Not for a live system/);
+  // Rock marks the end of a line at its first release only.
+  const ended = [toRow("core", "16.0", "16.0", { releaseDate: "2023-10-03", status: "End of Life" }), toRow("core", "16.12", "16.12", { releaseDate: "2025-10-06", status: "Security Updates Only" })];
+  assert.match(buildRecords("no-such-folder", { ...EMPTY, releases: ended }).find((record) => record.id === "release/versions")?.text ?? "", /Rock 16\.12, 2025-10-06: End of Life/);
   assert.deepEqual(changeList({ ...EMPTY, releases }).changes.map((change) => change.versions), [["18.5", "19.4"], ["19.4"], ["20.0"]]);
 });
 
@@ -128,5 +144,5 @@ test("an upgrade question names its two versions", () => {
   assert.deepEqual(upgradePair("What changes from 17.4 to 19?"), { from: "17.4", to: "19" });
   assert.deepEqual(upgradePair("We're on v16. What are the risks of jumping straight to v19?"), { from: "16", to: "19" });
   assert.deepEqual(upgradePair("What changed with check-in between version 17 and 19?"), { from: "17", to: "19" });
-  for (const question of ["Is there a bug in 19.4?", "Upgrade to 19", "Going from 19 to 18", "Group 25 to 30 people into new rooms"]) assert.equal(upgradePair(question), null, question);
+  for (const question of ["Is there a bug in 19.4?", "Upgrade to 19", "Going from 19 to 18", "Group 25 to 30 people into new rooms", "How do I change the registration fee from 15.00 to 20.00?", "Move the service from 10.30 to 11.45", "Change the room from 12 to 14"]) assert.equal(upgradePair(question), null, question);
 });

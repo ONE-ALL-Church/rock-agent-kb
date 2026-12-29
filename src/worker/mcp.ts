@@ -43,7 +43,17 @@ export async function handleMcp(request: Request, endpoint: McpEndpoint, version
     return refuse(400, -32700, "The body is not valid JSON.");
   }
   if (Array.isArray(message) && message.length > MOST_CALLS) return refuse(400, -32600, `Send at most ${MOST_CALLS} messages at once.`);
-  return handler.fetch(request, { parsedBody: endpoint === "plain" ? message : tidyMessage(message) });
+  const tidy = endpoint === "plain" ? message : tidyMessage(message);
+  return handler.fetch(sameName(request, tidy), { parsedBody: tidy });
+}
+
+/** The 2026 protocol repeats the name of the tool in a header, so a name that was put right has to change there too. */
+function sameName(request: Request, message: unknown): Request {
+  const name = (message as { params?: { name?: unknown } } | null)?.params?.name;
+  if (typeof name !== "string" || !request.headers.has("mcp-name") || request.headers.get("mcp-name") === name) return request;
+  const headers = new Headers(request.headers);
+  headers.set("mcp-name", name);
+  return new Request(request.url, { method: request.method, headers });
 }
 
 const CACHE = { "tools/list": { ttlMs: HOUR, cacheScope: "public" as const }, "server/discover": { ttlMs: HOUR, cacheScope: "public" as const } };

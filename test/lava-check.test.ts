@@ -128,6 +128,11 @@ test("mistakes that stop the whole template are errors", () => {
   assert.deepEqual(problems("{{ 'a' | Plus:-1 }}{{ CurrentPerson.NickName }} - {{ 'x - y' }}{% for i in (1..5) %}{{ i }}{% endfor %}{% if Groups == 'a' or Groups == 'b' %}{% endif %}"), []);
 });
 
+test("quotes, raw text, and personalize blocks are read like Rock reads them", () => {
+  for (const template of ["Don't {% raw %}{{ a | currency }} isn't {% endraw %}", "Don't {% comment %}{{ a | currency }} isn't {% endcomment %}", `{{ '{"a":{"b":1}}' | Upcase }}`, "{{ 'It\\'s' | Upcase }}", "{% personalize segment:'x' %}a{% otherwise %}b{% endpersonalize %}", "{{ 'https://x.org/?a=1' }}"]) assert.deepEqual(run(template).filter((line) => line.startsWith("error")), [], template);
+  for (const [template, expected] of [["{{ Groups ? 'a' : 'b' }}", /no `\? :`/], ["{% if !Groups %}{% endif %}", /no `!`/], ["{% if Groups === 1 %}{% endif %}", /three signs/], ["{{ 'x' | Append:'a' + 'b' }}", /no `\+`/], ["{% otherwise %}", /no `otherwise`/], ["{{ 'Now' | Date:'yyyy }} and {{ 'x' | Append:'a' }}", /never closed|not closed/]] as const) assert.match(run(template).join(" "), expected, template);
+});
+
 test("names are judged against one release", () => {
   const at = (template: string, release: string) => checkLava(template, facts, place, [], release).map((finding) => finding.message).join(" ");
   assert.match(at("{{ CurrentPerson | PersonAvatarUrl }}", "19.11"), /no `PersonAvatarUrl` filter.*It is in Rock 21\.0, but not in 19\.11/);

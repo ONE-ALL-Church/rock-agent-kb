@@ -38,6 +38,8 @@ export type LavaPlace = {
   id: string;
   /** The same in every release, also when another block gets the same name: the part of Rock and the class. */
   key: string;
+  /** The fixed id of a block type. When Rock rewrites a block, the new one takes over the id of the old one. */
+  guid?: string;
   title: string;
   kind: PlaceKind;
   category: string | null;
@@ -51,6 +53,10 @@ export type LavaPlace = {
 export type SourceFile = { path: string; text: string };
 
 type KnownTypes = {
+  /** Names of merge fields that a base class gives to many blocks: "LavaMergeFieldName.Family". */
+  constants: ReadonlyMap<string, string>;
+  /** Names that Rock gives to the fixed ids of its block types. */
+  guids: ReadonlyMap<string, string>;
   models: ReadonlySet<string>;
   /** Members of the small classes that exist to be read from Lava. */
   members: ReadonlyMap<string, string[]>;
@@ -65,6 +71,8 @@ const BY_HAND: Record<string, Record<string, string>> = {
   "content-channel-item-view": { Item: "ContentChannelItem" },
 };
 
+/** Marks a dictionary that a method returns without a name. */
+const RETURNED = "return#";
 const COMMON_CALL = /\b(?:Get|Load)CommonMergeFields\s*\(/;
 const ADD_CALL = /\b(\w+)\s*\.\s*(?:Add|AddOrReplace|TryAdd|AddOrIgnore)\s*\(/g;
 
@@ -98,9 +106,6 @@ export function findPlaces(files: readonly SourceFile[]): LavaPlace[] {
       for (const field of place.templates.flatMap((template) => template.fields)) if (field.key === key) Object.assign(field, { type: type.replace("[]", ""), list: type.endsWith("[]") });
     }
   }
-  // Two blocks in one part of Rock can have the same class name. Then the file tells them apart.
-  const uses = Map.groupBy(places, (place) => place.key);
-  for (const place of places) if ((uses.get(place.key)?.length ?? 0) > 1) place.key = `${place.key}@${place.file}`;
   return uniqueIds(places).sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
@@ -121,13 +126,41 @@ export function kindOf(path: string): PlaceKind | null {
   return null;
 }
 
+/** Names that Rock gives to the fixed ids of its block types. */
+const blockTypeNames = (files: readonly SourceFile[]): Map<string, string> =>
+  new Map(files.filter((file) => file.path.endsWith("SystemGuid/BlockType.cs")).flatMap(({ text }) => [...text.matchAll(/const\s+string\s+(\w+)\s*=\s*"([0-9a-f-]{36})"/gi)].map((match) => [match[1] ?? "", match[2] ?? ""] as const)));
+
+/** The fixed ids of all blocks, and whether their code renders Lava. */
+export function blockTypes(files: readonly SourceFile[]): Map<string, { lava: boolean; obsolete: boolean }> {
+  const names = blockTypeNames(files);
+  const found = new Map<string, { lava: boolean; obsolete: boolean }>();
+  for (const { text } of files) {
+    for (const match of text.matchAll(/BlockTypeGuid\s*\(\s*(?:"([^"]+)"|([\w.]+))\s*\)/g)) {
+      const guid = (match[1] ?? names.get(match[2]?.split(".").at(-1) ?? "") ?? "").toLowerCase();
+      if (guid) found.set(guid, { lava: /ResolveMergeFields|RenderTemplate|RenderLava/.test(text), obsolete: OBSOLETE.test(text) });
+    }
+  }
+  return found;
+}
+/** A class that Rock keeps only for pages that still use it. */
+const OBSOLETE = /\[\s*(?:\w+\.)*(?:RockObsolete|Obsolete)\b[^\]]*\]\s*(?:\[[^\]]*\]\s*)*public\s+(?:partial\s+|abstract\s+|sealed\s+)*class/;
+
 /** Rock's models, and the small classes that exist only to be read from Lava. */
 function knownTypes(files: readonly SourceFile[]): KnownTypes {
+  const guids = blockTypeNames(files);
+  const constants = new Map<string, string>();
   const models = new Set<string>(["Campus"]);
   const members = new Map<string, string[]>();
   const properties = new Map<string, Map<string, string>>();
   for (const { path, text } of files) {
     if (!/class\s/.test(text)) continue;
+    if (/class\s+\w*MergeField\w*/.test(text)) {
+      const mask = maskCode(text);
+      for (const match of mask.matchAll(/class\s+(\w*MergeField\w*)\s*\{/g)) {
+        const open = match.index + match[0].length - 1;
+        for (const value of text.slice(open, closing(mask, open)).matchAll(/const\s+string\s+(\w+)\s*=\s*"([^"]*)"/g)) constants.set(`${match[1]}.${value[1]}`, value[2] ?? "");
+      }
+    }
     const inModel = /^Rock\/Model\//.test(path);
     if (!inModel && !/LavaDataObject|RockDynamic|LavaType|ILavaDataDictionary|LabelData|CheckIn\/v2\/Labels/.test(text + path)) continue;
     const mask = maskCode(text);
@@ -142,7 +175,7 @@ function knownTypes(files: readonly SourceFile[]): KnownTypes {
       if (forLava && !inModel) members.set(item.name, propertiesOf(text, mask, item).map((property) => property.name));
     }
   }
-  return { models, members, properties };
+  return { constants, guids, models, members, properties };
 }
 
 function propertiesOf(source: string, mask: string, item: CodeClass): { name: string; type: string; about: string; at: number }[] {
@@ -172,10 +205,13 @@ function readFile(file: SourceFile, kind: PlaceKind, known: KnownTypes): LavaPla
     if (templates.length === 0) continue;
     const meta = Object.fromEntries(attributes.filter((attribute) => attribute.name).map((attribute) => [attribute.type, attribute.name])) as Record<string, string>;
     const component = attributes.find((attribute) => attribute.type === "ExportMetadata" && attribute.args[0]?.includes("ComponentName"))?.args[1];
+    const fixed = attributes.find((attribute) => attribute.type.endsWith("BlockTypeGuid"))?.args[0] ?? "";
+    const guid = (literal(fixed) ?? known.guids.get(fixed.split(".").at(-1)?.trim() ?? ""))?.toLowerCase();
     const title = tidy(meta.DisplayName ?? (component ? literal(component) : null) ?? spaced(item.name.replace(/^Process(?=Send)|Transaction$|^Proces(?=Send)/g, "")));
     places.push({
       id: slug(title),
       key: `${file.path.split("/")[0]}:${item.name}`,
+      ...(guid ? { guid } : {}),
       title,
       kind,
       category: tidy(meta.Category ?? meta.ActionCategory ?? "") || null,
@@ -229,6 +265,12 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
       for (const call of value.matchAll(/(?<![.\w])(?:this\.|base\.)?(\w+)\s*\(/g)) entry.calls.push(call[1] ?? "");
       entry.fields.push(...initializer(at, at + value.length, method));
     }
+    // return new Dictionary<string, object> { ... };   (the caller gives it a name)
+    for (const match of body.matchAll(/\breturn\s+(new\s+(?:LavaDataDictionary|(?:System\.Collections\.Generic\.)?Dictionary\s*<\s*string\s*,\s*(?:object|dynamic)\s*>)[^;]*)/g)) {
+      const from = method.start + match.index + match[0].length - (match[1]?.length ?? 0);
+      const fields = initializer(from, from + (match[1]?.length ?? 0), method);
+      if (fields.length > 0) variables.set(`${RETURNED}${match.index}`, { fields, base: null, calls: [], copies: [], more: false });
+    }
     // mergeFields.Add( "Key", value )
     for (const match of body.matchAll(ADD_CALL)) {
       const name = match[1] ?? "";
@@ -266,7 +308,7 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
     }
     // AddFields( mergeFields, ... ) in the same class
     for (const match of body.matchAll(/(?<![.\w])(?:this\.)?(\w+)\s*\(([^;{}]*)\)/g)) {
-      for (const name of new Set([...variables.keys()].map((key) => key.split("#")[0] ?? ""))) {
+      for (const name of new Set([...variables.keys()].filter((key) => !key.startsWith(RETURNED)).map((key) => key.split("#")[0] ?? ""))) {
         if (new RegExp(`\\b${name}\\b`).test(match[2] ?? "")) get(name, method.start + match.index).calls.push(match[1] ?? "");
       }
     }
@@ -286,7 +328,7 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
   };
 
   const fieldFor = (keyText: string, value: string, at: number, method: Method, variable: string): LavaField | null => {
-    const key = literal(keyText) ?? constants.get(keyText.trim().split(".").at(-1) ?? "") ?? null;
+    const key = literal(keyText) ?? constants.get(keyText.trim().split(".").at(-1) ?? "") ?? known.constants.get(keyText.trim().split(".").slice(-2).join(".")) ?? null;
     if (!key || !/^[A-Za-z_][\w ]{0,60}$/.test(key) || /^_|RockRequestContext$/.test(key)) return null;
     const when = conditionFor(at, method, variable);
     return { key, ...typeOf(value, key, at, method), ...(when ? { when } : {}), line: lineAt(text, at) };
@@ -498,7 +540,8 @@ function readTemplates(file: SourceFile, mask: string, item: CodeClass, methods:
   for (const method of methods) {
     const key = `${method.name}@${method.start}`;
     if (used.has(key)) continue;
-    for (const filled of (byMethod.get(key) ?? new Map<string, Filled>()).values()) {
+    for (const [name, filled] of byMethod.get(key) ?? new Map<string, Filled>()) {
+      if (name.startsWith(RETURNED) && !MERGE_NAME.test(method.name)) continue;
       if (filled.fields.length > 0) templates.push({ name: methodLabel(method.name), base: filled.base, fields: distinct(filled.fields), ...(filled.more ? { more: true } : {}), line: lineAt(text, method.at) });
     }
   }

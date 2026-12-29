@@ -178,7 +178,8 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
     if (/['"]/.test(masked)) add("error", at + masked.search(/['"]/), "A quote is opened but not closed, so the template fails.");
     const end = masked.indexOf("|");
     const value = end < 0 ? masked : masked.slice(0, end);
-    const sum = /[\w\])]\s*([+*/])\s*[\w(]|[\w\])]\s+(-)\s+[\w(]/.exec(value);
+    if (/\?/.test(masked)) add("error", at + masked.indexOf("?"), "Lava has no `? :`, so the template fails. Use `if` and `else`, or the filters `Default` and `WithFallback`.");
+    const sum = /[\w\])]\s*([+*/])\s*[\w(]|[\w\])]\s+(-)\s+[\w(]/.exec(value) ?? /(?:^|\s)([+*])(?=\s|$)/.exec(masked);
     if (sum) add("error", at + sum.index, `Lava has no \`${sum[1] ?? sum[2]}\`, so the template fails. Use a filter: \`| Plus:\`, \`| Minus:\`, \`| Times:\`, \`| DividedBy:\`, or \`| Append:\` for text.`);
   };
   const read = (code: string, at: number) => {
@@ -193,6 +194,9 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
     if (/(?<!\|)\|(?!\|)/.test(masked)) add("error", at, `\`${name}\` cannot use a filter. Put the value in a variable with \`assign\` first.`);
     if (/['"]/.test(masked)) add("error", at + masked.search(/['"]/), "A quote is opened but not closed, so the template fails.");
     if (/&&|\|\|/.test(masked)) add("error", at, "Write `and` or `or`, not `&&` or `||`.");
+    if (/===|!==/.test(masked)) add("error", at, "Compare with `==` or `!=`, not with three signs.");
+    if (/!(?!=)/.test(masked)) add("error", at, "Lava has no `!`, so the template fails. Use `unless`, or compare with `== false`.");
+    if (/\?/.test(masked)) add("error", at, "Lava has no `? :`, so the template fails.");
     if (/(?<![\w.])not\s+\w/.test(masked)) add("error", at, "Lava has no `not`, so the template fails. Use `unless`, or compare with `== false`.");
     if (/\b(?:or|and)\s+(?:'[^']*'|"[^"]*")\s*(?:$|(?:or|and)\b)/.test(code)) add("warning", at, "A text on its own after `or` or `and` is always true. Repeat the comparison: `a == 'x' or a == 'y'`.");
     if (/(?<![=!<>])=(?!=)/.test(masked)) add("error", at, "Compare with `==`, not `=`.");
@@ -330,6 +334,8 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
     const plain = entities.get(lower);
     const model = plain ?? entities.get(parts?.[2] ?? "");
     const change = plain ? undefined : parts?.[1];
+    // The second half of a personalize block.
+    if (lower === "otherwise" && stack.some((entry) => entry.name === "personalize")) return;
     if (!known && !model) {
       if (lower === "tablerow" || lower === "ifchanged") add("error", at, `Rock's Lava has no \`${lower}\` tag, so the whole template fails.`);
       else if (lower.includes("_")) {
@@ -421,37 +427,60 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
 
 /** Spaces with the same length and line breaks, so positions stay right. */
 const blank = (match: string) => match.replace(/[^\n]/g, " ");
-const maskStrings = (code: string) => code.replace(/'[^']*'|"[^"]*"/g, (match) => " ".repeat(match.length));
+
+/** Where the quoted text that starts at `at` ends, or -1. A backslash protects the next character. */
+function closingQuote(text: string, at: number): number {
+  const quote = text[at] as string;
+  let end = text.indexOf(quote, at + 1);
+  while (end >= 0) {
+    let slashes = 0;
+    while (text[end - 1 - slashes] === "\\" && end - 1 - slashes > at) slashes += 1;
+    if (slashes % 2 === 0) return end;
+    end = text.indexOf(quote, end + 1);
+  }
+  return -1;
+}
+
+/** Quoted texts become spaces. A quote that is never closed stays, so that it can be reported. */
+function maskStrings(code: string): string {
+  const quotes = /['"]/g;
+  const open = new Set<string>();
+  let out = "";
+  let done = 0;
+  for (let match = quotes.exec(code); match; match = quotes.exec(code)) {
+    if (open.has(match[0])) continue;
+    const end = closingQuote(code, match.index);
+    if (end < 0) {
+      open.add(match[0]);
+      continue;
+    }
+    out += code.slice(done, match.index) + " ".repeat(end + 1 - match.index);
+    done = quotes.lastIndex = end + 1;
+  }
+  return out + code.slice(done);
+}
 const count = (number: number, word: string) => `${number} ${word}${number === 1 ? "" : "s"}`;
 
-/**
- * Removes comments and raw text, which Rock does not run. Like Rock, it leaves
- * marks inside quotes alone. Everything is read once, also in a hostile template.
- */
-function blankUnread(template: string): string {
+/** Removes comments and raw text, which Rock does not run. Everything is read once, also in a hostile template. */
+const blankUnread = (template: string): string => blankRaw(blankComments(template));
+
+/** `//- to the end of the line` and `/- between these -/`. Rock removes them before it reads the template, but leaves raw text and quoted text alone. */
+function blankComments(template: string): string {
   const out: string[] = [];
   const missing = new Set<string>();
-  const start = /\{%-?\s{0,20}(raw|comment)\s{0,20}-?%\}|\/-|\/\/-|['"]/g;
+  const start = /\{%-?\s{0,20}raw\s{0,20}-?%\}|\/-|\/\/-|['"]/g;
   let done = 0;
   for (let match = start.exec(template); match; match = start.exec(template)) {
     const from = match.index;
     const mark = match[0];
     const after = from + mark.length;
-    let to = -1;
-    let keep = 0;
-    if (match[1]) {
-      const end = new RegExp(`\\{%-?\\s{0,20}end${match[1]}\\s{0,20}-?%\\}`, "g");
-      end.lastIndex = after;
-      const found = missing.has(match[1]) ? null : end.exec(template);
-      if (found) {
-        out.push(template.slice(done, after), blank(template.slice(after, found.index)), found[0]);
-        done = start.lastIndex = found.index + found[0].length;
-      } else missing.add(match[1]);
+    if (mark.startsWith("{%")) {
+      const end = missing.has("raw") ? -1 : template.indexOf("endraw", after);
+      if (end < 0) missing.add("raw");
+      else start.lastIndex = end;
       continue;
     }
-    if (mark === "/-") to = missing.has(mark) ? -1 : template.indexOf("-/", after);
-    else if (mark === "//-") to = template.indexOf("\n", after) < 0 ? template.length : template.indexOf("\n", after);
-    else {
+    if (mark === "'" || mark === '"') {
       // Rock's own rule: a quote of either kind ends at the next quote of either kind.
       const single = template.indexOf("'", after);
       const double = template.indexOf('"', after);
@@ -460,16 +489,58 @@ function blankUnread(template: string): string {
       start.lastIndex = end + 1;
       continue;
     }
+    const line = template.indexOf("\n", after);
+    const to = mark === "//-" ? (line < 0 ? template.length : line) : missing.has(mark) ? -1 : template.indexOf("-/", after);
     if (to < 0) {
       missing.add(mark);
       continue;
     }
-    keep = mark === "/-" ? to + 2 : to;
-    out.push(template.slice(done, from), blank(template.slice(from, keep)));
-    done = start.lastIndex = keep;
+    const end = mark === "/-" ? to + 2 : to;
+    out.push(template.slice(done, from), blank(template.slice(from, end)));
+    done = start.lastIndex = end;
   }
   out.push(template.slice(done));
   return out.join("");
+}
+
+/** The text between `{% raw %}` and `{% endraw %}`, and between the tags of a comment. An apostrophe before it, as in "Don't", changes nothing. */
+function blankRaw(template: string): string {
+  const out: string[] = [];
+  const missing = new Set<string>();
+  const start = /\{%-?\s{0,20}(raw|comment)\s{0,20}-?%\}/g;
+  let done = 0;
+  for (let match = start.exec(template); match; match = start.exec(template)) {
+    const name = match[1] as string;
+    const after = match.index + match[0].length;
+    const end = new RegExp(`\\{%-?\\s{0,20}end${name}\\s{0,20}-?%\\}`, "g");
+    end.lastIndex = after;
+    const found = missing.has(name) ? null : end.exec(template);
+    if (!found) {
+      missing.add(name);
+      continue;
+    }
+    out.push(template.slice(done, after), blank(template.slice(after, found.index)), found[0]);
+    done = start.lastIndex = found.index + found[0].length;
+  }
+  out.push(template.slice(done));
+  return out.join("");
+}
+
+/** Where a tag or an output ends: the first end mark that is not inside a quoted text, such as `'{"a":{"b":1}}'`. */
+function endOf(text: string, from: number, closer: string): number {
+  const quotes = /['"]/g;
+  let end = text.indexOf(closer, from);
+  quotes.lastIndex = from;
+  while (end >= 0) {
+    const quote = quotes.exec(text);
+    if (!quote || quote.index > end) return end;
+    const close = closingQuote(text, quote.index);
+    // A quote that is not closed here is a mistake, and the rest of the template is not part of it.
+    if (close < 0 || (close > end && /\{[{%[]/.test(text.slice(end, close)))) return end;
+    quotes.lastIndex = close + 1;
+    if (close > end) end = text.indexOf(closer, close + 1);
+  }
+  return end;
 }
 
 const CLOSERS: Record<string, [string, Token["kind"]]> = { "{{": ["}}", "output"], "{%": ["%}", "tag"], "{[": ["]}", "shortcode"] };
@@ -482,7 +553,7 @@ function tokenize(text: string): { tokens: Token[]; leftover: number[] } {
   for (let match = opener.exec(text); match; match = opener.exec(text)) {
     const at = match.index;
     const [closer, kind] = CLOSERS[match[0]] as [string, Token["kind"]];
-    const close = missing.has(closer) ? -1 : text.indexOf(closer, at + 2);
+    const close = missing.has(closer) ? -1 : endOf(text, at + 2, closer);
     if (close < 0) {
       missing.add(closer);
       // "{[" can also start a list in a script.

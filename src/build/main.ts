@@ -7,7 +7,7 @@ import type { Card } from "../core/search.ts";
 import { buildIndex, encodeIndex } from "../core/index.ts";
 import { embedAll, readTable } from "../core/meaning.ts";
 import { KINDS, type KbRecord } from "../core/record.ts";
-import { compareVersionText } from "../core/versions.ts";
+import { compareVersionText, isLive, notNewer } from "../core/versions.ts";
 import { checkRecords, leaveOut } from "./check.ts";
 import { changeList, lavaFacts } from "./extras.ts";
 import { buildRecords, readCollected, SITE } from "./records.ts";
@@ -18,17 +18,18 @@ export const SHARD = 48;
 const OUT = "dist";
 const DATA = process.env.ROCK_KB_DATA ?? "data";
 const started = Date.now();
-const data = readCollected(DATA);
+const warn = (message: string) => console.log(`${process.env.GITHUB_ACTIONS ? "::warning title=Left out::" : "Left out: "}${message}`);
+const data = readCollected(DATA, warn);
 const everything = buildRecords("knowledge", data);
 const problems = checkRecords(everything);
-const { out, serious } = leaveOut(problems);
+const { records: kept, serious } = leaveOut(everything, problems);
 if (serious.length > 0) {
   for (const { id, problem } of serious.slice(0, 40)) console.error(`${id} ${problem}`);
   console.error(`${serious.length} problem${serious.length === 1 ? "" : "s"} found. Nothing was built.`);
   process.exit(1);
 }
-for (const { id, problem } of problems) console.log(`${process.env.GITHUB_ACTIONS ? "::warning title=Left out::" : "Left out: "}${id} ${problem}`);
-const records = everything.filter((record) => !out.has(record.id)).sort((a, b) => (a.id < b.id ? -1 : 1));
+for (const { id, problem } of problems) warn(`${id} ${problem}`);
+const records = kept.sort((a, b) => (a.id < b.id ? -1 : 1));
 
 const byId = new Map(records.map((record) => [record.id, record]));
 const cards = records.map(toCard);
@@ -46,12 +47,12 @@ const newest = (rows: readonly { version: string; product?: string }[]) => rows.
 const days = join(DATA, "collected.json");
 const collected = existsSync(days) ? (JSON.parse(readFileSync(days, "utf8")) as Record<string, string>) : {};
 const releases = [...new Set(data.lava.flatMap((row) => row.versions))].sort(compareVersionText);
-const newestRelease = newest(data.releases.filter((row) => !/alpha|beta/i.test(row.status ?? "")));
+const newestRelease = newest(data.releases.filter(isLive));
 const meta = {
   version: `${new Date().toISOString().slice(0, 10)}-${hash.digest("hex").slice(0, 8)}`,
   built: new Date().toISOString(),
   records: Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, records.filter((record) => record.kind === kind).length])),
-  rock: { newestRelease, sourceReleases: releases, newestStable: releases.filter((release) => compareVersionText(release, newestRelease) <= 0).at(-1) ?? "" },
+  rock: { newestRelease, sourceReleases: releases, newestStable: releases.filter((release) => notNewer(release, newestRelease)).at(-1) ?? "" },
   collected,
   shard: SHARD,
 };

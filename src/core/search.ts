@@ -209,7 +209,7 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
     // "Small Group" is Rock's own language. "Avery Design" is a name, because "Avery" is uncommon.
     return words.some((ids) => isUncommon(index, ids)) && !first.some((hit) => hasName(index, hit.record, words));
   };
-  const names = [...new Set(query.match(NAME) ?? [])].filter(missing);
+  const names = isTitleCase(query) ? [] : [...new Set(query.match(NAME) ?? [])].filter(missing);
   const words = unknown.filter((entry) => entry.used === null && !names.some((name) => name.toLowerCase().split(/[ -]/).includes(entry.word.toLowerCase()))).map((entry) => entry.word);
   const absent = [...names, ...words];
   return { hits: top, confident: sure >= SURE && absent.length === 0, absent, unknown };
@@ -221,6 +221,12 @@ const SURE = 0.75;
 const UNCOMMON = 80;
 /** Capitals inside a sentence mark a name, of one word or several: "print labels in Avery Design". */
 const NAME = /(?<=[a-z,;:'")]\s)[A-Z][a-z]{2,}(?:[- ](?:[A-Z][a-z]+|in|out|up)\b)*/g;
+
+/** "How Do I Create A Group Type" gives a capital to every word, so capitals say nothing there. */
+function isTitleCase(query: string): boolean {
+  const words = query.match(/[A-Za-z]{4,}/g) ?? [];
+  return words.length > 2 && words.filter((word) => /^[A-Z]/.test(word)).length > words.length * 0.6;
+}
 
 const isUncommon = (index: SearchIndex, ids: readonly number[]): boolean => ids.every((id) => (index.frequency[id] ?? 0) <= UNCOMMON);
 

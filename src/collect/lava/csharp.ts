@@ -88,7 +88,7 @@ export function literal(text: string): string | null {
 
 export type Method = { name: string; parameters: string; start: number; end: number; at: number };
 
-const METHOD = /(?:(?:public|private|protected|internal|static|override|virtual|async|sealed|new|partial|abstract)\s+)+(?:[\w.]+(?:<[^;{}()]*?>)?(?:\[\])?\??\s+)?(\w+)\s*(?:<[\w\s,]+>)?\s*\(/g;
+const METHOD = /(?:(?:public|private|protected|internal|static|override|virtual|async|sealed|new|partial|abstract)\s+)+(?:(?:[\w.]+(?:<[^;{}()]*?>)?(?:\[\])?\??|\([^(){};]*\)\??)\s+)?(\w+)\s*(?:<[\w\s,]+>)?\s*\(/g;
 
 /** Every method body in a file, innermost last. */
 export function methodsIn(mask: string): Method[] {

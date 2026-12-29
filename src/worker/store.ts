@@ -194,7 +194,7 @@ export function candidateIds(text: string, lower = text.toLowerCase()): string[]
     if (model[2]) add(`model/${name}.${model[2].toLowerCase()}`);
     else add(`model/${name}`, `guide/${name}`, ...blockForms(name), `recipe/${name}`);
   }
-  if (/^[a-z0-9-]+$/.test(lower)) add(...blockForms(lower), `guide/${lower}`, `recipe/${lower}`, `model/${lower}`);
+  if (/^[a-z0-9-]+$/.test(lower)) add(`guide/${lower}`, `model/${lower}`, ...blockForms(lower), `recipe/${lower}`);
   const block = /^lava\/([a-z0-9-]+)$/.exec(lower)?.[1];
   if (block) add(...blockForms(block));
   // Property written as model/group.Members or model/group/members

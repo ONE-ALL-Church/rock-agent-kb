@@ -2,7 +2,7 @@
 
 ## 1.0.0
 
-A complete rebuild. The address, the ids, and the old tool names still work.
+A complete rebuild. The address, the old tool names, and nearly all old ids still work.
 
 ### Why
 

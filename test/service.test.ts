@@ -62,7 +62,7 @@ test("MCP: search answers briefly and says when it is not sure", { skip }, async
   assert.match(good, /id: [a-z-]+\//);
   assert.ok(good.length < 6000, `${good.length} characters`);
   assert.match(said(await call("kb_search", { query: "best sourdough starter recipe", kinds: ["guide", "fact"] })), /^No clear answer here/);
-  assert.match(said(await call("kb_search", { query: "How do I print address labels in Avery Design?" })), /No good match mentions "Avery Design"\. The closest(?!.*Read ")/);
+  assert.match(said(await call("kb_search", { query: "How do I print address labels in Avery Design?", kinds: ["guide", "fact"] })), /No good match mentions "Avery Design"\. The closest(?!.*Read ")/);
   const typo = said(await call("kb_search", { query: "registraton template" }));
   assert.match(typo, /Read "registraton" as "registration"/);
 });
@@ -125,6 +125,23 @@ test("MCP: Lava fields, Lava check, and upgrade", { skip }, async () => {
   assert.match(checked, /`Date`/);
   assert.match(said(await call("kb_upgrade", { from: "18.4", area: "check-in" })), new RegExp(`^# Rock 18\\.4 to ${NEWEST.replace(".", "\\.")}`));
   assert.equal((await call("kb_upgrade", { from: "20", to: "19" })).isError, true);
+  assert.match(said(await call("kb_upgrade", { from: "19.4", to: "77.3" })), /knows no Rock 77\.3/);
+});
+
+test("MCP: an upgrade from a whole line hides nothing", { skip }, async () => {
+  const count = (text: string) => Number(/^(\d+) changes/m.exec(text)?.[1]);
+  const line = said(await call("kb_upgrade", { from: "18", to: "19.11" }));
+  assert.match(line, /counts from Rock 18\.\d/);
+  assert.ok(count(line) > count(said(await call("kb_upgrade", { from: "18.4", to: "19.11" }))), line.slice(0, 200));
+  // Rock 20 replaces many blocks. Each one is named with the place that follows it.
+  assert.match(said(await call("kb_upgrade", { from: "19.11", to: "20.0" })), /Group Finder: lava\/group-finder-webforms becomes lava\/group-finder-legacy/);
+});
+
+test("MCP: the words around the name of a block do not lead to another block", { skip }, async () => {
+  for (const name of ["Group Finder", "Group Finder block", "the Group Finder block", "group-finder", "Group Finder template"]) assert.match(said(await call("kb_lava_fields", { place: name, version: "19" })), /^# Group Finder: Lava merge fields\nid: lava\/group-finder-webforms /, name);
+  assert.match(said(await call("kb_lava_fields", { place: "mobile Group Finder", version: "19" })), /lava\/group-finder-mobile-block/);
+  assert.match(said(await call("kb_lava_fields", { place: "Calendar View block", version: "19" })), /^# Calendar View: /);
+  assert.match(said(await call("kb_lava_fields", { place: "check-in-label-person-dynamic-text" })), /^# Check-in Person label/);
 });
 
 test("MCP: nearly right arguments and old tool names still work", { skip }, async () => {
@@ -134,6 +151,8 @@ test("MCP: nearly right arguments and old tool names still work", { skip }, asyn
   assert.match(said(await call("kb_get_rock_issue", { issue: "SparkDevNetwork/Rock#6919" })), /issue\/6919/);
   assert.match(said(await call("kb_search_rock_ideas", { query: "dark mode", limit: 3 })), /\[idea from a user\]/);
   assert.match(said(await call("kb_get_freshness", {})), /Status of this knowledge base/);
+  assert.match(said(await call("kb_get_concept", { concept_id: "check-in" })), /^id: guide\/check-in /m);
+  assert.match(said(await call("kb_fetch", { ids: ["check-in"] })), /^id: guide\/check-in /m);
   assert.match(said(await call("kb_diff_lava_context", { from_version: "18.4", to_version: "19.4" })), /Lava/);
 });
 
@@ -148,9 +167,11 @@ test("MCP: feedback is stored, but not with personal details", { skip }, async (
   // Text that nobody can see could give an order to the agent that reads the reports later.
   await call("kb_feedback", { problem: "wrong", message: `The fix is wrong.${String.fromCodePoint(0xe0049, 0xe0067)}\u202e` });
   assert.equal(saved[1]?.[4], "The fix is wrong.");
+  // Nor can it hide an address from the check.
+  assert.equal((await call("kb_feedback", { problem: "wrong", message: "Write to jane.doe@real\u00adchurch.org about this." })).isError, true);
   // Nobody can fill the database.
   reportsToday = 200;
-  assert.match(said(await call("kb_feedback", { problem: "wrong", message: "One report too many." })), /Too many reports/);
+  assert.match(said(await call("kb_feedback", { problem: "wrong", message: "One report too many." })), /cannot be stored right now\. Open an issue/);
   reportsToday = 0;
   assert.equal(saved.length, 2);
 });
@@ -179,6 +200,9 @@ test("MCP: the 2026 protocol works too", { skip }, async () => {
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.result.tools.length, 6);
   assert.equal(body.result.cacheScope, "public");
+  // This protocol repeats the name of the tool in a header. An old name is put right in both places.
+  const old = await post("/mcp", { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "kb_get_model", arguments: { model: "Group", property: "Members" }, _meta: meta } }, { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "kb_get_model" });
+  assert.match(await old.text(), /model\/group\.members/);
 });
 
 test("MCP: bad requests get a clear answer", { skip }, async () => {

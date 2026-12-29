@@ -4,6 +4,7 @@ import { GONE, oldAddress, safeDecode, tidyArguments } from "./compat.ts";
 import { countCall, saveFeedback, type Env } from "./storage.ts";
 import { handleMcp } from "./mcp.ts";
 import { messagePage, recordMarkdown, recordPage } from "./pages.ts";
+import { shorten } from "./answer.ts";
 import { visibleText } from "../core/text.ts";
 import { Store, type Parts } from "./store.ts";
 import { TOOLS, type Answer, type Tool } from "./tools.ts";
@@ -100,7 +101,7 @@ function runner(request: Request, { env, store }: Context, surface: string) {
 /** /api/search?q=... and the other tools. The names and inputs are the same as in MCP. */
 async function api(request: Request, url: URL, name: string, context: Context): Promise<Response> {
   const tool = TOOLS.find((entry) => entry.name === `kb_${name.replace(/-/g, "_")}`);
-  if (!tool) return json({ error: `There is no /api/${name}. There are: ${TOOLS.map((entry) => `/api/${entry.name.slice(3).replace(/_/g, "-")}`).join(", ")}, /api/status.` }, 404);
+  if (!tool) return json({ error: `There is no /api/${shorten(name, 40)}. There are: ${TOOLS.map((entry) => `/api/${entry.name.slice(3).replace(/_/g, "-")}`).join(", ")}, /api/status.` }, 404);
   let given: Record<string, unknown> = Object.fromEntries(url.searchParams);
   if (request.method === "POST") {
     const body = await readBody(request);

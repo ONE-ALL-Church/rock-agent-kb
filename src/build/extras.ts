@@ -1,7 +1,7 @@
 /** Compact facts for the Lava checker and the upgrade report. */
 import type { Collected } from "./records.ts";
 import { COMMON_PROPERTIES } from "./records.ts";
-import { compareVersionText } from "../core/versions.ts";
+import { compareVersionText, isLive } from "../core/versions.ts";
 
 export type LavaFacts = {
   /** Every Rock release that was read, oldest first. */
@@ -41,10 +41,23 @@ export function lavaFacts(data: Collected): LavaFacts {
 
 export type Change = { text: string; type: string; module: string; areas: string[]; versions: string[]; issues: number[] };
 export type ChangeList = {
-  releases: { version: string; date: string | null; status: string | null }[];
+  releases: { version: string; date: string | null; status: string | null; live: boolean }[];
   changes: Change[];
-  /** Properties, merge fields, and whole places that only some of the releases have. */
-  differences: { id: string; name: string; areas: string[]; in: string[]; of: string[]; place?: boolean }[];
+  /** Properties and merge fields that only some of the releases have. */
+  differences: { id: string; name: string; areas: string[]; in: string[]; of: string[] }[];
+  /** Blocks and other places with Lava that only some of the releases have. */
+  places: {
+    id: string;
+    name: string;
+    areas: string[];
+    in: string[];
+    /** Releases that have the block, but no Lava in it. */
+    plain: string[];
+    /** Releases that keep the block only for pages that still use it. */
+    old: string[];
+    /** Places that can take over: the same fixed id of the block type first, then the same name. */
+    next: string[];
+  }[];
 };
 
 export function changeList(data: Collected): ChangeList {
@@ -59,11 +72,15 @@ export function changeList(data: Collected): ChangeList {
       changes.set(key, entry);
     }
   }
-  const all = [...new Set(data.lava.flatMap((row) => row.versions))];
+  const all = new Set(data.lava.flatMap((row) => row.versions));
+  const places = data.lava.filter((row) => row.versions.length < all.size).map((row) => {
+    const others = data.lava.filter((other) => other !== row && other.kind === row.kind);
+    const next = [...others.filter((other) => row.guid && other.guid === row.guid), ...others.filter((other) => other.title.toLowerCase() === row.title.toLowerCase())].map((other) => other.id);
+    return { id: row.id, name: row.title, areas: row.areas, in: row.versions, plain: row.plain ?? [], old: row.old ?? [], next: [...new Set(next)] };
+  });
   const differences = [
-    ...data.lava.filter((row) => row.versions.length < all.length).map((row) => ({ id: row.id, name: row.title, areas: row.areas, in: row.versions, of: all, place: true })),
     ...data.models.flatMap((row) => row.properties.filter((property) => property.in).map((property) => ({ id: row.id, name: `${row.name}.${property.name}`, areas: row.areas, in: property.in ?? [], of: row.versions }))),
     ...data.lava.flatMap((row) => row.templates.flatMap((template) => template.fields.filter((field) => field.in).map((field) => ({ id: row.id, name: `${row.title}: ${field.key}`, areas: row.areas, in: field.in ?? [], of: row.versions })))),
   ];
-  return { releases: core.map(({ version, date, status }) => ({ version, date, status })), changes: [...changes.values()], differences };
+  return { releases: core.map((release) => ({ version: release.version, date: release.date, status: release.status, live: isLive(release) })), changes: [...changes.values()], differences, places };
 }

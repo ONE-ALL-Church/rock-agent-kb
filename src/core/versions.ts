@@ -45,6 +45,16 @@ export function compareVersionText(a: string, b: string): number {
   return compareVersions(parseVersion(a) ?? [0], parseVersion(b) ?? [0]);
 }
 
+/** A release that Rock offers for a live system. Rock marks it in its release list; the words of the status are the second choice. */
+export function isLive(release: { live?: boolean | null; status?: string | null }): boolean {
+  return release.live ?? !/alpha|beta|test|develop|preview|planned|upcoming/i.test(release.status ?? "");
+}
+
+/** Whether a release is not newer than another, patches aside: the source of 19.11.1 belongs to the release 19.11. */
+export function notNewer(release: string, than: string): boolean {
+  return compareVersions((parseVersion(release) ?? [0]).slice(0, 2), (parseVersion(than) ?? [0]).slice(0, 2)) <= 0;
+}
+
 /** "19" covers every 19.x release; "19.2" covers only 19.2 and its patches. */
 export function versionCovers(requested: Version, observed: Version): boolean {
   return requested.every((part, i) => part === (observed[i] ?? 0));

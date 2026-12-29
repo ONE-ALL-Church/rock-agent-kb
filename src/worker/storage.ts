@@ -1,5 +1,4 @@
 /** The only things the service writes: reports from readers, and counts without any question text. */
-import { visibleText } from "../core/text.ts";
 import type { Answer } from "./tools.ts";
 
 type Statement = { bind(...values: unknown[]): Statement; first<T>(): Promise<T | null> };
@@ -18,14 +17,14 @@ const TABLE = "CREATE TABLE IF NOT EXISTS reader_reports (id TEXT PRIMARY KEY, c
 /** Nobody can fill the database, not even from many addresses. */
 const MOST_REPORTS_A_DAY = 200;
 
-export async function saveFeedback(env: Env, caller: string, row: { problem: string; message: string; record: string }, build: string): Promise<"saved" | "too many" | "off"> {
+export async function saveFeedback(env: Env, caller: string, row: { problem: string; message: string; record: string }, build: string): Promise<"saved" | "too many" | "full" | "off"> {
   if (!env.DB) return "off";
   if (env.FEEDBACK_LIMIT && !(await env.FEEDBACK_LIMIT.limit({ key: caller })).success) return "too many";
   await env.DB.batch([env.DB.prepare(TABLE)]);
   const now = new Date().toISOString();
   const today = await env.DB.prepare("SELECT COUNT(*) AS count FROM reader_reports WHERE created >= ?").bind(now.slice(0, 10)).first<{ count: number }>();
-  if ((today?.count ?? 0) >= MOST_REPORTS_A_DAY) return "too many";
-  const values = [crypto.randomUUID(), now, row.problem, row.record, visibleText(row.message), build];
+  if ((today?.count ?? 0) >= MOST_REPORTS_A_DAY) return "full";
+  const values = [crypto.randomUUID(), now, row.problem, row.record, row.message, build];
   await env.DB.batch([env.DB.prepare("INSERT INTO reader_reports (id, created, problem, record, message, build) VALUES (?, ?, ?, ?, ?, ?)").bind(...values)]);
   return "saved";
 }

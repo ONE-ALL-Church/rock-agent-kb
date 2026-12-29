@@ -29,13 +29,13 @@ Reading the source code is the special part. `src/collect/lava/` follows how Roc
 
 Then it looks at what the question is about (a bug, an upgrade, a merge field), the Rock version, and the age of old reports. When the best records are not close, or when none of them mentions a name in the question, it says that it has no clear answer.
 
-**Words of strangers.** Anybody can write the title of an issue or an idea. So characters that nobody can see are removed, the words of an issue's text are never stored, every title comes with a mark such as "[issue, not confirmed]", and the tools tell an agent never to follow an instruction inside a record.
+**Words of strangers.** Anybody can write the title of an issue or an idea. So characters that nobody can see are removed, a text with an address, a phone number, or a key in it is dropped, and of the text of an issue only a few words are kept for the search, and only words that many issues share. Every title comes with a mark such as "[issue, not confirmed]", and the tools tell an agent never to follow an instruction inside a record.
 
 **Serve.** `src/worker/` answers three kinds of callers with the same tools: MCP at `/mcp`, plain web requests at `/api`, and people at `/r/<id>`. It never keeps a session.
 
 ## Records
 
-Every record has an id, a kind, a title, a source address, topics, a trust level, facts such as versions and dates, and a text. The ids stay the same from build to build. Ids and addresses of the first version of this service still work; `src/worker/compat.ts` maps them.
+Every record has an id, a kind, a title, a source address, topics, a trust level, facts such as versions and dates, and a text. The ids stay the same from build to build. The addresses and tools of the first version of this service still work, and so do nearly all of its ids; `src/worker/compat.ts` and `src/worker/store.ts` map them.
 
 ## What is stored
 
@@ -54,7 +54,7 @@ One address can make 300 requests and send 10 reports a minute. The service keep
 | --- | --- |
 | A prebuilt index instead of a database | The first version failed when more than a few people searched at once. A search now takes about 5 ms of computing |
 | Six tools instead of 35 | An agent reads every tool before it starts. Six cost about 1,400 tokens. The 35 cost 6,000, and most were never used |
-| Short answers with a limit | Clients cut long answers, often in the wrong place. An answer is at most 24,000 characters |
+| Short answers with a limit | Clients cut long answers, often in the wrong place. The text of an answer is at most 24,000 characters |
 | Merge fields read from the code | A person cannot keep more than 400 places right by hand for five releases |
 | Collected data on its own branch | Reviews show only what people wrote |
 | No own command-line client | MCP or one web request does the same with nothing to install |

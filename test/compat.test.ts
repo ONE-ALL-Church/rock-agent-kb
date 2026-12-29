@@ -21,6 +21,8 @@ test("old tool names lead to the new tools", () => {
   assert.deepEqual(tidyCall("kb_get_lava_context", { context_id: "group-finder", rock_version: "19" }), { name: "kb_lava_fields", args: { place: "group-finder", version: "19" } });
   assert.deepEqual(tidyCall("kb_manifest", {}), { name: "kb_fetch", args: { ids: ["status"] } });
   assert.deepEqual(tidyCall("kb_feedback", { result_id: "issue/1", rating: 5, reason: "Solved it" }), { name: "kb_feedback", args: { problem: "helpful", message: "Rated 5. Solved it", id: "issue/1" } });
+  assert.equal(tidyCall("kb_outcome", { outcome: "not_useful" }).args.problem, "unclear");
+  assert.equal(tidyCall("kb_outcome", { outcome: "helped" }).args.problem, "helpful");
   // A name that never existed stays as it is, so that the caller gets an error.
   assert.equal(tidyCall("kb_unknown", {}).name, "kb_unknown");
 });

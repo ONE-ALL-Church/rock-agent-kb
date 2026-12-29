@@ -4,8 +4,8 @@ import { AREAS } from "../core/areas.ts";
 import { privateDetails } from "../core/private.ts";
 import { visibleText } from "../core/text.ts";
 
-/** Fewest records of each kind. A sudden drop means that a source was read only in part. */
-export const MINIMUM: Record<Kind, number> = { guide: 1200, fact: 900, lesson: 60, recipe: 400, lava: 550, model: 5200, issue: 6100, idea: 1100, release: 5000, page: 1400 };
+/** Fewest records of each kind. Fewer mean that a source or a folder is missing. Smaller losses are caught by src/collect/guard.ts. */
+export const MINIMUM: Record<Kind, number> = { guide: 1000, fact: 850, lesson: 50, recipe: 350, lava: 500, model: 4500, issue: 5500, idea: 950, release: 4500, page: 1200 };
 
 const HOSTS = /^https:\/\/(?:[\w-]+\.)*(?:rockrms\.com|github\.com|raw\.githubusercontent\.com|oneandall\.church|youtube\.com|youtu\.be|triumph\.tech|microsoft\.com|mozilla\.org|apple\.com|google\.com|android\.com|roku\.com|mailgun\.com|twilio\.com|htmx\.org|acast\.com|openai\.com|modelcontextprotocol\.io|rocksolidchurchdemo\.com|[\w-]+\.(?:com|org|net|io|dev|church|tech|gov|edu))(?:[/?#]|$)/i;
 
@@ -15,9 +15,7 @@ export function checkRecords(records: readonly KbRecord[], minimum: Partial<Reco
   const problems: Problem[] = [];
   const add = (id: string, problem: string) => problems.push({ id, problem });
   const areas = new Set(AREAS.map((area) => area.id));
-  const counts = new Map<Kind, number>();
   for (const record of records) {
-    counts.set(record.kind, (counts.get(record.kind) ?? 0) + 1);
     if (!/^[a-z-]+\/[\w./~+@()'-]+$/i.test(record.id) || record.id.length > 200) add(record.id, "has an id that cannot be used in an address");
     if (!(record.kind in KINDS)) add(record.id, `has an unknown kind "${record.kind}"`);
     if (!(record.trust in TRUST)) add(record.id, `has an unknown trust level "${record.trust}"`);
@@ -31,24 +29,28 @@ export function checkRecords(records: readonly KbRecord[], minimum: Partial<Reco
     for (const { what } of privateDetails(`${record.url} ${JSON.stringify(record.facts)}`)) add(record.id, `contains ${what} in its address or facts`);
     if (visibleText(published) !== published) add(record.id, "contains characters that nobody can see, which can hide an instruction");
   }
-  for (const [kind, least] of Object.entries(minimum)) {
-    const count = counts.get(kind as Kind) ?? 0;
-    if (count < least) add(kind, `has only ${count} records; at least ${least} are expected`);
-  }
-  return problems;
+  return [...problems, ...missingKinds(records, minimum)];
+}
+
+function missingKinds(records: readonly KbRecord[], minimum: Partial<Record<Kind, number>>): Problem[] {
+  return Object.entries(minimum).flatMap(([kind, least]) => {
+    const count = records.filter((record) => record.kind === kind).length;
+    return count < least ? [{ id: kind, problem: `has only ${count} records; at least ${least} are expected` }] : [];
+  });
 }
 
 /** Kinds that a program reads from public websites. Everything else was reviewed by a person. */
 const COLLECTED = (id: string) => /^(?:issue|mobile-issue|idea|release|mobile-release|change|doc|shared-recipe|lava|lava-\w+|model)\//.test(id);
-const MOST_LEFT_OUT = 25;
 
 /**
  * One odd title on a public website must not stop the daily update, so a
- * collected record with a problem is left out. Many of them, or a problem in a
- * reviewed file, still stop the build.
+ * collected record with a problem is left out, and a model takes its properties
+ * with it. A problem in a reviewed file still stops the build, and so does a
+ * kind that has too few records left.
  */
-export function leaveOut(problems: readonly Problem[]): { out: Set<string>; serious: Problem[] } {
+export function leaveOut(records: readonly KbRecord[], problems: readonly Problem[], minimum: Partial<Record<Kind, number>> = MINIMUM): { records: KbRecord[]; serious: Problem[] } {
   const out = new Set(problems.filter((entry) => COLLECTED(entry.id)).map((entry) => entry.id));
-  if (out.size > MOST_LEFT_OUT) return { out: new Set(), serious: [{ id: "data/", problem: `${out.size} collected records have problems; at most ${MOST_LEFT_OUT} can be left out` }, ...problems] };
-  return { out, serious: problems.filter((entry) => !out.has(entry.id)) };
+  const kept = records.filter((record) => !out.has(record.id) && !(record.facts.type === "property" && out.has(record.id.split(".")[0] ?? "")));
+  const known = new Set(problems.map((entry) => entry.id));
+  return { records: kept, serious: [...problems.filter((entry) => !out.has(entry.id)), ...missingKinds(kept, minimum).filter((entry) => !known.has(entry.id))] };
 }

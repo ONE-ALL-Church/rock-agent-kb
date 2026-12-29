@@ -4,7 +4,7 @@ Public knowledge about [Rock RMS](https://www.rockrms.com), made for AI agents. 
 
 - **Known bugs**, and the release that fixes each one
 - **What changes in an upgrade**, with the things to check first
-- **The exact Lava merge fields** of every block, workflow action, job, and label
+- **The exact Lava merge fields** of more than 400 blocks, workflow actions, jobs, and labels
 - **The data model**: every entity, property, and column
 - **What other churches learned**, and recipes they share
 

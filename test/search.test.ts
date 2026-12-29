@@ -55,6 +55,11 @@ test("a name that no record has makes the search unsure, and it says which", () 
   assert.equal(found.confident, false);
   assert.deepEqual(found.absent, ["Avery"]);
   assert.equal(ask("print a name tag label for a child").confident, true);
+  // In a title, every word has a capital, so capitals say nothing.
+  assert.deepEqual(ask("How Do I Print A Name Tag With The Dark Screens").absent, []);
+  assert.deepEqual(ask("How do I print a name tag with Dark Screens?").absent, ["Dark Screens"]);
+  // Capitals only are a name of their own.
+  assert.deepEqual(ask("print a name tag label with OBS").absent, ["OBS"]);
   // The capitals of an everyday Rock word name nothing that could be missing.
   assert.deepEqual(ask("How do I print a Name Tag for a Registration?").absent, []);
 });

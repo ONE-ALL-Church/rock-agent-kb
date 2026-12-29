@@ -45,8 +45,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      - name: Get the collected data
-        run: npm run data
+      - name: Get the collected data, or read it when there is none yet
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run data || npm run collect
       - run: npm run types
       - run: npm run build
       - run: npm test
