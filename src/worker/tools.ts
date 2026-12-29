@@ -83,7 +83,7 @@ export const TOOLS: readonly Tool[] = [
     readOnly: true,
     input: z.object({
       ids: z.array(z.string().max(300)).min(1).max(10).describe("One or more ids."),
-      find: z.string().max(200).optional().describe("Show only the lines that contain these words. Useful for a large model or release."),
+      find: z.string().max(200).optional().describe("Show only the lines with these words, such as \"Email NickName\". Useful for a large model or release."),
       from: z.number().int().min(0).optional().describe("Start at this character, when an earlier answer said that more follows."),
     }),
     run: async ({ ids, find, from }, { store }) => {

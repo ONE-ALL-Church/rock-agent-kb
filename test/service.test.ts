@@ -90,6 +90,8 @@ test("MCP: fetch understands loose references", { skip }, async () => {
   assert.ok(long.length <= 13_000, `${long.length} characters`);
   assert.match(long, /Ask for from=\d+/);
   assert.match(said(await call("kb_fetch", { ids: ["model/person"], find: "nick" })), /NickName/);
+  const three = said(await call("kb_fetch", { ids: ["Person"], find: "Email NickName LastName" }));
+  assert.ok(["`Email`", "`NickName`", "`LastName`"].every((name) => three.includes(name)), three.slice(0, 300));
   // A heading that matches brings its whole section.
   const section = said(await call("kb_fetch", { ids: ["release/19.10"], find: "check-in" }));
   assert.match(section, /## Check-in\n- /);

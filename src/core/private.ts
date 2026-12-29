@@ -1,4 +1,5 @@
-/** Finds personal details and secrets, which must never be published or stored. One list for the build and for reports. */
+/** Finds personal details and secrets, which must never be published or stored. One list for the readers, the build, and reports. */
+import { visibleText } from "./text.ts";
 
 const SAMPLE_DOMAINS = "(?:[\\w-]+\\.)*(?:example|rocksolidchurch|rocksolidchurchdemo|(?:my|your)-?(?:church|domain|site|website|server|company|organization|org|app|email)|domain|email|sample|test|organization|company)\\.[a-z]{2,10}|church\\.(?:org|com|church)|safety\\.netz";
 
@@ -24,6 +25,24 @@ export function privateDetails(text: string): { what: string; line: number }[] {
     if (match && !found.has(what)) found.set(what, text.slice(0, match.index).split("\n").length);
   }
   return [...found].map(([what, line]) => ({ what, line }));
+}
+
+/**
+ * A row from a public website without characters that nobody can see, and with
+ * an empty text in place of one that holds private details. `say` hears which
+ * text it was, never what it said.
+ */
+export function cleanRow<T extends { id: string }>(row: T, say: (message: string) => void = () => {}): T {
+  const clean = (value: unknown, key: string): unknown => {
+    if (Array.isArray(value)) return value.map((entry) => clean(entry, key));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, clean(entry, name)]));
+    if (typeof value !== "string") return value;
+    const text = visibleText(value);
+    const [found] = privateDetails(text);
+    if (found) say(`${row.id}: a "${key}" with ${found.what}`);
+    return found ? "" : text;
+  };
+  return clean(row, "") as T;
 }
 
 /** Stricter, for free text that somebody sends: "password: hunter22" is refused too. */

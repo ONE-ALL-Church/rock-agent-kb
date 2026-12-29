@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRows } from "../build/load.ts";
 import { collectPages, collectSharedRecipes, type PageRow, type SharedRecipeRow } from "./docs.ts";
+import { cleanRow } from "../core/private.ts";
 import { whyRefused, type Row } from "./guard.ts";
 import { collectIdeas } from "./ideas.ts";
 import { collectIssues } from "./issues.ts";
@@ -51,8 +52,8 @@ async function read(name: string): Promise<string> {
   const started = Date.now();
   const found = await collect();
   if (!found) return `${name}: nothing new`;
-  // One row for each id: the last one, should a website list something twice.
-  const sets = Object.entries(found.sets).map(([set, rows]) => [set, [...new Map(rows.map((row) => [row.id, row])).values()]] as const);
+  // One row for each id: the last one, should a website list something twice. The data is public too, so it is cleaned before it is saved.
+  const sets = Object.entries(found.sets).map(([set, rows]) => [set, [...new Map(rows.map((row) => [row.id, cleanRow(row, (what) => console.log(`Left out: ${what}`))])).values()]] as const);
   for (const [set, rows] of sets) {
     const problem = ACCEPTED.includes(name) ? null : whyRefused(set, readRows<Row>(join(DATA, `${set}.jsonl`)), rows);
     if (problem) throw new Error(`${problem}. The last good data stays. When the change is right, accept it once with ROCK_KB_ACCEPT=${name}`);

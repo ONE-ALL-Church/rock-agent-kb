@@ -145,10 +145,16 @@ function missingText(store: Store, reference: string): string {
   return `No record "${shorten(reference, 100)}".${close.length > 0 ? ` Close matches: ${close.join("; ")}.` : ""}`;
 }
 
-/** The lines that contain every word, under their headings. A heading that matches brings its whole section. */
+/** The lines that contain every word, or any of them when no line has all: "Email NickName LastName" asks for three properties. */
 function matchingLines(text: string, find: string): { text: string; count: number } {
   const words = find.toLowerCase().split(/[\s,]+/).filter(Boolean);
-  const has = (line: string) => words.every((word) => line.toLowerCase().includes(word));
+  const all = linesWith(text, (line) => words.every((word) => line.includes(word)));
+  return all.count > 0 || words.length < 2 ? all : linesWith(text, (line) => words.some((word) => word.length > 2 && line.includes(word)));
+}
+
+/** The lines that pass a test, under their headings. A heading that passes brings its whole section. */
+function linesWith(text: string, test: (line: string) => boolean): { text: string; count: number } {
+  const has = (line: string) => test(line.toLowerCase());
   const out: string[] = [];
   let heading = "";
   let whole = false;
