@@ -16,8 +16,8 @@ const RULES = {
   /** Small sets change by a few records without any harm. */
   few: 20,
 };
-/** What a record says, by the names that the rows use. */
-const WORDING = ["title", "notes"];
+/** What a record says, by the names that the rows use. A label that is no longer found shows up here too: every idea is suddenly "open". */
+const WORDING = ["title", "notes", "state", "status", "category"];
 
 const filled = (value: unknown): boolean => !(value === undefined || value === null || value === "" || value === 0 || value === false || (Array.isArray(value) && value.length === 0));
 const entries = (row: Row): Record<string, unknown> => row as unknown as Record<string, unknown>;

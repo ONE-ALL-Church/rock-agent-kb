@@ -48,6 +48,8 @@ test("a damaged read never replaces good data", () => {
   assert.match(whyRefused("ideas", rows(500), rows(500, (i) => ({ id: `idea/${i + 100}` }))) ?? "", /100 of 500 known ideas are missing/);
   assert.match(whyRefused("ideas", rows(500), rows(500, () => ({ votes: 0 }))) ?? "", /"votes" is empty in 500 of the 500 ideas/);
   assert.match(whyRefused("ideas", rows(500), rows(500, () => ({ title: "Buy now" }))) ?? "", /500 of 500 known ideas say something else/);
+  const status = (i: number) => ({ status: i % 2 ? "planned" : "open" });
+  assert.match(whyRefused("ideas", rows(500, status), rows(500, () => ({ status: "open" }))) ?? "", /250 of 500 known ideas say something else/);
 });
 
 test("a page that cannot be read keeps the words it had", async () => {

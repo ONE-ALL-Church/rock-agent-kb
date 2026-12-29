@@ -262,7 +262,8 @@ function lavaWordRecords(rows: readonly LavaWordRow[]): KbRecord[] {
       facts: { version: row.version, rock: row.versions, type: row.kind },
       text: `${about}\n\nUse: \`${use}\`${inputs ? `. It ${inputs} after the piped value` : ""}.${row.permission ? ` An administrator must allow the ${row.permission} Lava command where the template runs.` : ""}\nSeen in Rock ${row.versions.join(", ")}.\n\nExamples are in the official Lava reference: https://community.rockrms.com/lava`,
       body: about,
-      keys: `lava ${row.kind} ${row.permission ? "command" : ""} ${row.name.replace(/([a-z])([A-Z])/g, "$1 $2")}`,
+      // People call a block such as {% cache %} a tag or a command.
+      keys: `lava ${row.kind} ${row.kind === "block" ? "tag command" : row.permission ? "command" : ""} ${row.name.replace(/([a-z])([A-Z])/g, "$1 $2")}`,
     };
   });
 }
