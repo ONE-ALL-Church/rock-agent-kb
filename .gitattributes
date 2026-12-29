@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.bin binary
+meaning/tokens.txt linguist-generated
+package-lock.json linguist-generated

@@ -14,6 +14,7 @@ const COMPOUNDS: ReadonlyArray<readonly [RegExp, string]> = (
     ["pre[- ]?regist(er|ration|ered|ering)", "preregist$1"],
     ["e[- ]mail", "email"],
     ["text(?:ed|ing|s)?[- ]messag(?:e|es|ing)", "sms"],
+    ["text(?:ing)?[- ]?(?:to|2)[- ]?giv(?:e|ing)|text(?:ed)? giv(?:e|ing)", "textgiving"],
     ["merge[- ]?(?:field|object|value|variable)", "mergefield"],
     ["data[- ]?view", "dataview"],
     ["data[- ]?base", "database"],

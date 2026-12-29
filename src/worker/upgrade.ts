@@ -22,6 +22,27 @@ export function attention(text: string): number {
 
 const LIMITS = { action: 28, security: 6, added: 10, improved: 6, fixed: 8, open: 8, later: 8, data: 12 };
 
+/** The two versions of a question such as "We are on 16. What breaks if we jump to 19?", or null. */
+export function upgradePair(question: string): { from: string; to: string } | null {
+  if (!/\b(?:upgrad\w*|updat\w+|jump\w*|mov(?:e|ing)|chang\w+|differen\w+|new|break\w*|risks?|skip\w*|go(?:ing)?)\b/i.test(question)) return null;
+  const version = "v?(\\d{2}(?:\\.\\d{1,2})?)(?:\\.x)?\\b";
+  for (const pattern of [`\\bfrom (?:rock )?(?:version )?${version}.{0,40}?\\bto (?:rock )?(?:version )?${version}`, `\\bbetween (?:rock )?(?:version )?${version} and (?:version )?${version}`, `\\b(?:on|running|have|at|still) (?:rock )?(?:version )?${version}.{0,90}?\\b(?:to|for) (?:rock )?(?:version )?${version}`]) {
+    const match = new RegExp(pattern, "is").exec(question);
+    if (match?.[1] && match[2] && compareVersions(parseVersion(match[1]) ?? [0], parseVersion(match[2]) ?? [0]) < 0) return { from: match[1], to: match[2] };
+  }
+  return null;
+}
+
+/** The few changes that matter most, for a search that is really about an upgrade. */
+export async function upgradeAdvice(store: Store, question: string): Promise<string | null> {
+  const pair = upgradePair(question);
+  if (!pair) return null;
+  const { text, failed } = await answerUpgrade(store, pair.from, pair.to);
+  const first = /## Check before you upgrade[^\n]*\n\n([\s\S]*?)(?:\n\n|$)/.exec(text)?.[1]?.split("\n").slice(0, 4);
+  if (failed || !first) return null;
+  return `This is about an upgrade. kb_upgrade with from "${pair.from}" and to "${pair.to}" lists every change. The first things to check:\n${first.join("\n")}`;
+}
+
 export async function answerUpgrade(store: Store, from: string, to: string, areaText?: string | null): Promise<{ text: string; found: number; failed?: boolean }> {
   const list = await store.changes();
   const start = parseVersion(from);

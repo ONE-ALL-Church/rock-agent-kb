@@ -293,7 +293,8 @@ function modelRecords(rows: readonly ModelMapRow[], places: readonly PlaceRow[])
       trust: "source",
       facts: { version: row.version, rock: row.versions, type: row.domain },
       text: `${row.about}\n\nDomain: ${row.domain}. SQL table: ${row.table ? `\`${row.table}\`` : "none"}. Read from Rock ${row.version}; exists in ${row.versions.join(", ")}.\n\n## Properties\n\nVisible to Lava and stored as a column unless marked.\n\n${own.map(propertyLine).join("\n")}\n\nEvery model also has Id, IdKey, Guid, CreatedDateTime, ModifiedDateTime, CreatedByPersonAlias, ModifiedByPersonAlias, ForeignId, ForeignGuid, and ForeignKey. Read an attribute with \`{{ ${row.name} | Attribute:'Key' }}\`.${spots.length > 0 && spots.length <= 25 ? `\n\nLava places that provide it: ${spots.slice(0, 12).join(", ")}${spots.length > 12 ? ", ..." : ""}.` : ""}`,
-      body: row.about,
+      // "How is a request linked to its connector?" asks for a relation, so the names of the relations are searched too.
+      body: `${row.about} ${own.filter((property) => property.to).map((property) => property.name).join(" ")}`,
       keys: `${row.name} ${words} entity table data model properties ${row.table ?? ""}`,
     };
   });
@@ -417,7 +418,32 @@ function releaseRecords(rows: readonly ReleaseRow[]): KbRecord[] {
       keys: `release notes v${row.version} v${row.version.split(".")[0]} whats new upgrade update version`,
     };
   });
-  return [...whole, ...single];
+  return [versionOverview(rows), ...whole, ...single];
+}
+
+/** Answers "what is the newest version" and "which version is safe for a live system". */
+function versionOverview(rows: readonly ReleaseRow[]): KbRecord {
+  const lines = new Map<string, ReleaseRow>();
+  for (const row of rows) {
+    const line = row.version.split(".")[0] ?? "";
+    const known = lines.get(line);
+    if (row.product === "core" && row.date && (!known || compareVersionText(row.version, known.version) > 0)) lines.set(line, row);
+  }
+  const newest = [...lines.values()].sort((a, b) => compareVersionText(b.version, a.version)).slice(0, 6);
+  const isTest = (row: ReleaseRow) => /alpha|beta|test/i.test(row.status ?? "");
+  const live = newest.find((row) => !isTest(row));
+  return {
+    id: "release/versions",
+    kind: "release",
+    title: "Rock versions: the newest release of each line and its support status",
+    url: "https://community.rockrms.com/release-timeline",
+    areas: ["system-admin-ops", "hosting-infrastructure"],
+    trust: "official",
+    facts: { version: live?.version ?? "", product: "core", date: live?.date ?? "", type: "release" },
+    text: `The newest release for a live system is Rock ${live?.version ?? "unknown"} (${live?.date ?? ""}).\n\n${newest.map((row) => `- Rock ${row.version}, ${row.date}: ${row.status ?? "no status given"}.${isTest(row) ? " Not for a live system." : ""}`).join("\n")}\n\nThe status is Rock's own. Lines that are supported get their fixes on the same day. Look at Rock's release timeline before you choose, and use kb_upgrade to see what changes between two versions.`,
+    body: "Which version of Rock should we run? What is the latest, newest, or current version? Is it stable and safe for our production server, or a test build such as alpha, beta, or pre-alpha? Which versions are still supported, and which reached end of life?",
+    keys: "latest newest current stable supported production live version versions line status end of life alpha beta pre-alpha timeline",
+  };
 }
 
 function pageRecords(rows: readonly PageRow[]): KbRecord[] {

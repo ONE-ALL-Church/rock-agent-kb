@@ -60,6 +60,12 @@ test("filters and brackets do not work in if and for", () => {
   assert.match(run("{% if Groups != empty %}{% else if Item %}{% endif %}")[0] ?? "", /Write `elsif`/);
 });
 
+test("a missing value is not equal to empty", () => {
+  assert.match(run("{% if CurrentPerson.NickName != empty %}{% endif %}")[0] ?? "", /^1 warning A missing value is not equal to `empty`, so this is true when `CurrentPerson\.NickName` has no value\. Write `CurrentPerson\.NickName != blank`/);
+  assert.match(run("{% if CurrentPerson.NickName == '' %}{% endif %}")[0] ?? "", /so this is false when/);
+  assert.deepEqual(problems("{% if CurrentPerson.NickName != blank %}{% endif %}{% if CurrentPerson.NickName and CurrentPerson.NickName != '' %}{% endif %}{% if CurrentPerson.PhoneNumbers == empty %}{% endif %}{% if Groups != empty %}{% endif %}"), []);
+});
+
 test("tags must exist, be lower case, and close in order", () => {
   assert.match(run("{% if Groups != empty %}\n{% for g in Groups %}\n{% endif %}")[0] ?? "", /^3 error `endif` comes before the end of `for` from line 2/);
   assert.match(run("{% for g in Groups %}")[0] ?? "", /`for` is never closed/);

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "A small, fast knowledge service for AI agents that work with Rock RMS.",
-  "license": "SEE LICENSE IN NOTICE",
+  "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://rock-agent-kb.oneandall.church",
   "repository": {
     "type": "git",

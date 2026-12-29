@@ -4,6 +4,7 @@ import { bestPassage } from "../core/passage.ts";
 import type { Card } from "../core/search.ts";
 import type { SearchOptions } from "../core/search.ts";
 import type { Store } from "./store.ts";
+import { upgradeAdvice } from "./upgrade.ts";
 
 /** About 3,000 tokens by default and 6,000 at most, so no client has to cut an answer. */
 export const DEFAULT_CHARACTERS = 12_000;
@@ -40,15 +41,18 @@ export async function answerSearch(store: Store, query: string, options: SearchO
   if (hits.length === 0) return { text: `${NOTHING} ${advice(question)}`, found: 0, confident: false, cards: [] };
   const passages = await Promise.all(hits.map(async (hit) => bestPassage(newInText(hit.card, await store.text(hit.record)), question || hit.card.title, 300).text));
   const spelling = result.unknown.filter((entry) => entry.used).map((entry) => `"${entry.word}" as "${entry.used}"`);
-  const head = result.confident
-    ? `${hits.length} result${hits.length === 1 ? "" : "s"}${question ? ` for "${shorten(question, 80)}"` : ""}. Use kb_fetch with an id to read one in full.`
-    : `No clear answer here for "${shorten(question, 80)}".${result.absent.length > 0 ? ` No good match mentions ${result.absent.slice(0, 3).map((word) => `"${word}"`).join(" or ")}.` : ""} The closest records follow. Treat them as leads, and say so if none of them fits. ${advice(question)}`;
+  const upgrade = question && !options.kinds ? await upgradeAdvice(store, question) : null;
+  const absent = result.absent.slice(0, 3).map((word) => `"${word}"`).join(" or ");
+  const head = upgrade
+    ? `${upgrade}\n\nRecords that may help:`
+    : result.confident
+      ? `${hits.length} result${hits.length === 1 ? "" : "s"}${question ? ` for "${shorten(question, 80)}"` : ""}. Use kb_fetch with an id to read one in full.`
+      : `No clear answer here for "${shorten(question, 80)}".${absent ? ` No good match mentions ${absent}.` : ""} The closest records follow. Treat them as leads, and say so if none of them fits. ${advice(question)}`;
   const lines = hits.map((hit, i) => `${i + 1}. [${KIND_NAMES[hit.card.kind]}] ${hit.card.title}\n   id: ${hit.card.id}${passages[i] ? `\n   ${passages[i]}` : ""}\n   ${factLine(hit.card)} · ${hit.card.url}`);
-  const upgrade = /\b(?:upgrad|from v?\d{2}|between v?\d{2}|jump\w* (?:straight )?to)\b/i.test(question) && /\d{2}/.test(question) ? "\n\nFor a full list of changes between two releases, use kb_upgrade." : "";
   return {
-    text: `${head}${spelling.length > 0 ? ` Read ${spelling.join(" and ")}.` : ""}\n\n${lines.join("\n\n")}${upgrade}`,
+    text: `${head}${spelling.length > 0 ? ` Read ${spelling.join(" and ")}.` : ""}\n\n${lines.join("\n\n")}`,
     found: hits.length,
-    confident: result.confident,
+    confident: result.confident || upgrade !== null,
     cards: hits.map((hit, i) => ({ card: hit.card, passage: passages[i] ?? "" })),
   };
 }

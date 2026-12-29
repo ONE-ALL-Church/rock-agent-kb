@@ -115,6 +115,16 @@ export function checkLava(template: string, facts: LavaFacts, place?: Place, ext
     if (/(?<!\|)\|(?!\|)/.test(masked)) add("error", at, `\`${name}\` cannot use a filter. Put the value in a variable with \`assign\` first.`);
     if (/&&|\|\|/.test(masked)) add("error", at, "Write `and` or `or`, not `&&` or `||`.");
     if (/(?<![=!<>])=(?!=)/.test(masked)) add("error", at, "Compare with `==`, not `=`.");
+    for (const match of code.matchAll(/([A-Za-z_]\w*(?:\.\w+)+)\s*(==|!=)\s*(empty\b|''|"")/g)) {
+      // Only for a property that exists and is not a list: an empty list does equal `empty`.
+      const [, path = "", operator = "", word = ""] = match;
+      const parts = path.split(".");
+      const owner = typeOf(parts.slice(0, -1).join("."));
+      const type = memberOf(owner, parts.at(-1) ?? "");
+      // "if x and x != ''" already handles the missing value.
+      if (code.split(path).length > 2) continue;
+      if (type !== undefined && !type.endsWith("[]")) add("warning", at + match.index, `A missing value is not equal to \`${word}\`, so this is ${operator === "!=" ? "true" : "false"} when \`${path}\` has no value. Write \`${path} ${operator} blank\`.`);
+    }
     if (/\((?!\s*[\w.]+\s*\.\.)/.test(masked)) add("error", at, `\`${name}\` cannot use brackets. Use nested \`if\` tags, or work out one part with \`assign\` first.`);
     readNames(code, at);
   };

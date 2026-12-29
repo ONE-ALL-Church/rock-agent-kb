@@ -54,10 +54,10 @@ const INTENTS: readonly { words: RegExp; boost: Partial<Record<Kind, number>> }[
   { words: /\b(bugs?|issues?|broken|regressions?|known (?:issue|problem)s?|fixed|fix(?:es)?|patch(?:ed)?|github)\b/i, boost: { issue: 1.45, release: 1.35 } },
   { words: /\b(upgrad\w+|updat(?:e|ing) (?:to|from)|release notes?|what'?s new|what (?:has )?changed|changes? (?:in|between)|new in|added in|since v?\d)\b/i, boost: { release: 1.6, issue: 1.1 } },
   { words: /\b(ideas?|feature requests?|roadmap|planned|on the way|coming|anyone (?:asked|requested)|requested|will rock (?:ever|support)|is there (?:any )?plans?)\b/i, boost: { idea: 1.9 } },
-  { words: /\b(lava|merge ?fields?|merge ?objects?|liquid|template variables?)\b|\{\{|\{%/i, boost: { lava: 1.35, lesson: 1.05 } },
+  { words: /\b(lava|merge ?fields?|merge ?objects?|liquid|template variables?|(?:in|inside) (?:a|an|the|my|our)(?: \w+)? template)\b|\{\{|\{%/i, boost: { lava: 1.35, lesson: 1.05 } },
   { words: /\b(merge ?fields?|available (?:in|to|for)|which fields|what fields)\b/i, boost: { lava: 1.45 } },
   { words: /\b(recipes?|examples?|patterns?|templates?|sample|has (?:another|any|a) church|anyone (?:built|have|made)|has (?:someone|anyone)|reusable|starter)\b/i, boost: { recipe: 1.5, lesson: 1.15 } },
-  { words: /\b(propert(?:y|ies)|columns?|tables?|models?|entit(?:y|ies)|schema|joins?|foreign key|relationship between)\b/i, boost: { model: 1.6 } },
+  { words: /\b(propert(?:y|ies)|columns?|tables?|models?|entit(?:y|ies)|schema|joins?|foreign key|relationship between|linked to|related to)\b/i, boost: { model: 1.6 } },
   { words: /\b(documentation|docs?|manual|official|where (?:is|are) the|training)\b/i, boost: { page: 1.3 } },
 ];
 
