@@ -178,6 +178,7 @@ function recipeRecords(folder: string): KbRecord[] {
   return readPages(folder).map((page) => {
     const id = `recipe/${page.name}`;
     const code = page.meta.code as { url?: string; commit?: string; files?: { path: string; about: string }[] } | undefined;
+    const tested = page.meta.tested_on ? `Tested on Rock ${strings(page.meta.tested_on).join(" and ")}.` : `Written for Rock ${strings(page.meta.written_for).join(" and ")}. Nobody has tested the published version unchanged, so test it before you use it.`;
     const files = (code?.files ?? []).map((file) => `- ${file.path}: ${file.about}`).join("\n");
     return {
       id,
@@ -186,8 +187,8 @@ function recipeRecords(folder: string): KbRecord[] {
       url: code?.url ?? pageUrl(id),
       areas: areaIds(page.meta.areas, page.path),
       trust: "church",
-      facts: { rock: strings(page.meta.tested_on), date: String(page.meta.tested ?? "") },
-      text: `${page.body}${code?.url ? `\n\n## Code\n\n${code.url} (${String(page.meta.license ?? "see license")}, fixed at commit ${code.commit?.slice(0, 8)})\n\n${files}` : ""}\n\nShared by ${String(page.meta.church ?? "a church")}.`,
+      facts: { rock: [...strings(page.meta.tested_on), ...strings(page.meta.written_for)], date: String(page.meta.tested ?? page.meta.reviewed ?? "") },
+      text: `${tested}\n\n${page.body}${code?.url ? `\n\n## Code\n\n${code.url} (${String(page.meta.license ?? "see license")}, fixed at commit ${code.commit?.slice(0, 8)})\n\n${files}` : ""}\n\nShared by ${String(page.meta.church ?? "a church")}.`,
       body: page.body,
       keys: `recipe example pattern template ${String(page.meta.level ?? "")}`,
     };

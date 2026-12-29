@@ -51,7 +51,8 @@ const STOP_WORDS = new Set(
     "no nor not now of off on once one only or other our ours out over own please really same see seem she should so some someone " +
     "something still such take tell than that thats weve theyre theres youre were the their them then there these they thing things this those through to too under until up us use " +
     "used uses using very via want wants was way we were what whats when where whether which while who whom why will with within without " +
-    "won would yes yet you your rock rms rockrms"
+    "won would yes yet you your rock rms rockrms " +
+    "dont doesnt didnt cant couldnt wont wouldnt shouldnt arent wasnt werent havent hasnt hadnt whos youll itll gonna wanna pls plz please thanks thx hello hey hi"
   ).split(" "),
 );
 

@@ -1,83 +1,69 @@
-# Contributing To The Rock Agent KB
+# Share a lesson, a recipe, or a correction
 
-Thanks for helping improve the public Rock RMS knowledge base. Contributions should be public-safe, source-linked, and easy for maintainers and agents to review.
+One idea is one small file and one pull request. You do not need to register.
 
-## Choose A Path
+**This project is public.** Leave out names, email addresses, phone numbers, ids, server names, settings, and data of your church. Write "a church" and "a group", not the real ones.
 
-### 1. Suggest A Source
+## A lesson
 
-Use this when you found a useful public page, doc, video, repo file, release note, recipe, or article but do not want to write a full contribution bundle.
+Something your church learned that would have saved you time. Make a file `knowledge/lessons/<your-church>/<short-name>.md`:
 
-1. Copy `source-suggestions/SUGGESTION_TEMPLATE.md`.
-2. Save it as `source-suggestions/<org-id>/<short-topic>.md`.
-3. Fill in the source URL, why it matters, and relevant concept IDs if known.
-4. Open a PR that only changes files under `source-suggestions/<org-id>/`.
+```markdown
+---
+title: Give the REST key View access on the group type, not only on the group
+church: Example Church
+areas:
+- api-integrations
+- security-permissions
+added: '2027-01-31'
+rock:
+- '19.4'
+sources:
+- https://community.rockrms.com/api-docs
+---
 
-This is the easiest contribution path.
+Our volunteer app got an empty list from the groups endpoint, without an error.
+The key had View access on the group, but not on its group type.
 
-No Rock KB submit token is required for a normal GitHub PR. The contributor only needs a GitHub account that can fork the repo or open a PR. GitHub Actions will run the public validation checks.
+Add View access on the group type for the role of the key. Then the list is complete.
 
-### 2. Submit Reviewed Knowledge
-
-Use this when you are submitting a distilled, original, public-safe summary that should eventually feed guides, task cards, claims, or answer packs.
-
-Generate a starter JSONL bundle row:
-
-```bash
-python3 scripts/new_contribution.py \
-  --org-id your-org \
-  --org-name "Your Org" \
-  --concept workflows \
-  --type troubleshooting_pattern \
-  --title "Workflow launch triage pattern" \
-  --summary "When a workflow does not launch, first verify the trigger, active workflow type, entity context, action logs, and idempotency of notifications or webhooks before changing configuration." \
-  --source-url https://community.rockrms.com/documentation \
-  --needs-live-verification \
-  --redaction-reviewed \
-  --license-attested
+To check it, call the endpoint with the key and compare the count with the group viewer.
 ```
 
-Then validate:
+- `title` says what to do, in one sentence.
+- `church` is the name to show. "Anonymous" is fine.
+- `areas` are one or more of the topics below.
+- `rock` and `sources` are optional, but they make a lesson much more useful.
+- Add `test_first: true` when a reader should test it on their own system before they rely on it.
 
-```bash
-python3 scripts/validate_bundle.py community-contributions/your-org
+A good lesson says what you saw, why it happened, what to do, and how to check it.
+
+## A recipe
+
+A reusable solution with code. Keep the code in your own public repository, and describe it in `knowledge/recipes/<short-name>.md`. Look at [an example](knowledge/recipes/check-in-status-dashboard.md). It needs:
+
+- `code` with an address that contains one fixed commit, so that it cannot change after the review
+- `license`, such as MIT
+- `tested_on` with the Rock versions you ran it on, and `tested` with the day. If you have not tested the published version, write `written_for` instead.
+
+## A correction
+
+- Text in `knowledge/guides/` or a line in `knowledge/facts.jsonl`: change it, and link the source that proves it.
+- An issue, idea, release note, merge field, or property: these are read by a program every day. [Tell us](https://github.com/ONE-ALL-Church/rock-agent-kb/issues/new/choose) what is wrong, so that we can fix the program.
+
+## Check it
+
+```
+npm install
+npm run knowledge
 ```
 
-Open a PR that only changes files under `community-contributions/<org-id>/`.
+It names each problem and how to fix it. The same check runs on your pull request, so you can also skip this step.
 
-No Rock KB submit token is required when the bundle is submitted as a GitHub PR. A token is required only for hosted agent submission through the KB service.
+## Topics
 
-## Hosted Agent Auth
+`ai-agents-automation`, `api-integrations`, `apple-tv`, `check-in`, `cms-websites`, `communications`, `connections`, `content-personalization`, `data-views-reports`, `developer-resources`, `documents-signatures`, `engagement-tracking`, `event-registration`, `giving-finance`, `groups`, `helix`, `hosting-infrastructure`, `lava`, `learning-lms-engagement`, `mobile`, `obsidian-development`, `people-families`, `platform-configuration`, `prayer-care`, `roku`, `scheduling-locations`, `security-permissions`, `serving-volunteer-ops`, `system-admin-ops`, `tv-apps`, `workflows`
 
-Contributor agents that submit through the hosted `kb_submit` endpoint use per-organization auth:
+## Your rights
 
-1. The organization opens the "Register a contributing organization" GitHub issue.
-2. Maintainers review the request and add `orgs/<org-id>.yaml` with `status: reviewed`.
-3. Maintainers generate a high-entropy submit token for that org.
-4. Maintainers store only the token's SHA-256 digest in the hosted `ORG_TOKEN_SHA256_JSON` secret.
-5. The raw token is delivered to the organization outside git.
-6. The contributor agent sends the token as `ROCK_KB_TOKEN`, `ROCK_KB_TOKEN_FILE`, `--token-file`, `--token-stdin`, or an HTTP `Authorization: Bearer <token>` value when calling hosted submit.
-
-Recommended local agent usage:
-
-```bash
-printf '%s' '<issued-token>' > ~/.rock-kb-<org-id>.token
-chmod 600 ~/.rock-kb-<org-id>.token
-rock-kb auth-check --org <org-id> --token-file ~/.rock-kb-<org-id>.token
-rock-kb submit bundle.jsonl --token-file ~/.rock-kb-<org-id>.token --dry-run
-rock-kb submit bundle.jsonl --token-file ~/.rock-kb-<org-id>.token
-```
-
-`rock-kb submit` infers `--org` from the bundle when all rows use the same `org_id`.
-
-For CI, hosted agents, or app connectors, store the token as a secret named `ROCK_KB_TOKEN` or mount it as a secret file and set `ROCK_KB_TOKEN_FILE`. Do not put submit tokens in repo files, bundle rows, issues, PRs, screenshots, transcripts, prompt files, `.env`, or checked-in agent instructions. If a token is exposed, ask a maintainer to rotate it.
-
-## Public Safety Rules
-
-- Write original summaries. Do not paste private docs, transcripts, SQL exports, chat logs, screenshots, staff notes, vendor text, or proprietary material.
-- Include public source URLs or existing KB source record IDs.
-- Keep local-instance observations generalized unless your organization intentionally wants the operational detail public.
-- Set `--needs-live-verification` when behavior depends on local configuration, plugins, custom code, or a specific Rock version.
-- Do not edit generated folders such as `agent/`, `claims/`, `concepts/`, `contributions/`, `knowledge/`, or `sources/`.
-
-Maintainers review accepted rows, promote them into the build input, rebuild generated artifacts, and run the public-surface audits.
+You keep the rights to what you write. By opening the pull request you share the text under CC BY 4.0 and any code under MIT, and you confirm that you may do so.

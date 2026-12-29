@@ -20,6 +20,14 @@ const PRIVATE: readonly [string, RegExp][] = [
 
 export type Problem = { id: string; problem: string };
 
+/** Which kinds of private details a text seems to hold, and in which line. Never the details themselves. */
+export function privateDetails(text: string): { what: string; line: number }[] {
+  return PRIVATE.flatMap(([what, pattern]) => {
+    const match = pattern.exec(text);
+    return match ? [{ what, line: text.slice(0, match.index).split("\n").length }] : [];
+  });
+}
+
 export function checkRecords(records: readonly KbRecord[], minimum: Partial<Record<Kind, number>> = MINIMUM): Problem[] {
   const problems: Problem[] = [];
   const add = (id: string, problem: string) => problems.push({ id, problem });
@@ -35,12 +43,7 @@ export function checkRecords(records: readonly KbRecord[], minimum: Partial<Reco
     if (!HOSTS.test(record.url)) add(record.id, "has no usable source address");
     if (record.areas.length === 0) add(record.id, "has no topic area");
     for (const area of record.areas) if (!areas.has(area)) add(record.id, `names an unknown topic area "${area}"`);
-    const visible = `${record.title}\n${record.text}`;
-    for (const [name, pattern] of PRIVATE) {
-      const match = pattern.exec(visible);
-      // Say where, never what.
-      if (match) add(record.id, `contains ${name} near character ${match.index}`);
-    }
+    for (const { what, line } of privateDetails(`${record.title}\n${record.text}`)) add(record.id, `contains ${what} in line ${line}`);
   }
   for (const [kind, least] of Object.entries(minimum)) {
     const count = counts.get(kind as Kind) ?? 0;

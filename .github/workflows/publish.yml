@@ -1,0 +1,134 @@
+name: Publish
+
+# What is on main goes live. Every morning the public sources are read again first.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "20 10 * * *"
+  workflow_dispatch:
+    inputs:
+      read_sources:
+        description: Read the public sources first
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  # Reads websites, so it holds no secrets.
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Get the data of the last run
+        run: npm run data || echo "::notice::There is no saved data yet, so every source is read from the start."
+      - name: Keep Rock's source code between runs
+        if: github.event_name != 'push' && inputs.read_sources != false
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/rock-source
+          key: rock-source-${{ github.run_id }}
+          restore-keys: rock-source-
+      - name: Read the public sources
+        if: github.event_name != 'push' && inputs.read_sources != false
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ROCK_SOURCE: ${{ runner.temp }}/rock-source
+        run: npm run collect
+      - uses: actions/upload-artifact@v7
+        with:
+          name: data
+          path: data
+          if-no-files-found: error
+          retention-days: 14
+
+  # Builds, tests, goes live, and goes back by itself when the live service answers wrongly.
+  publish:
+    needs: collect
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      SITE: ${{ vars.ROCK_KB_BASE_URL || 'https://rock-agent-kb.oneandall.church' }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: data
+          path: data
+      - run: npm run check
+      - name: Note the build
+        id: build
+        run: echo "version=$(jq -r .version dist/meta.json)" >> "$GITHUB_OUTPUT"
+      - name: Remember what is live now
+        id: before
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: echo "version=$(npx wrangler deployments status --json | jq -r '.versions[0].version_id')" >> "$GITHUB_OUTPUT"
+      - name: Go live
+        id: live
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: npx wrangler deploy --message "$VERSION"
+      - name: Check the live service
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: node src/check/live.ts "$SITE" "$VERSION"
+      - name: Go back to the last good version
+        if: failure() && steps.live.outcome != 'skipped' && steps.before.outputs.version != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BEFORE: ${{ steps.before.outputs.version }}
+        run: npx wrangler rollback "$BEFORE" --yes --message "The live check failed"
+
+  # Keeps the new data for the next run. The branch has one commit, so the repository does not grow.
+  save:
+    if: github.event_name != 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: data
+          path: data
+      - name: Save the data on its own branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          cd data
+          git init --quiet --initial-branch=data
+          git add --all
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --quiet --message "Data read on $(date -u +%F)"
+          git push --force "https://github.com/${GITHUB_REPOSITORY}.git" data
+      - name: Tell somebody when a source stays unread
+        run: node src/check/age.ts

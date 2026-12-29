@@ -35,14 +35,16 @@ export type Hit = {
 
 export type SearchResult = {
   hits: Hit[];
-  /** False when the best record misses most of what was asked. */
+  /** False when the best records are not close to what was asked, or do not mention something that it names. */
   confident: boolean;
+  /** Names and words from the question that none of the best records has, such as "Netflix". */
+  absent: string[];
   /** Words that appear nowhere in the knowledge base, with a close match when there is one. */
   unknown: { word: string; used: string | null }[];
 };
 
 /** Settings found on practice questions (see eval/README.md). */
-export const TUNING = { meaning: 0.35, synonym: 0.5, part: 0.6, coverFloor: 0.35, phrase: 0.35, title: 0.4, incidental: 0.55, topicalRate: 4, property: 0.6 };
+export const TUNING = { meaning: 0.35, synonym: 0.5, part: 0.6, coverFloor: 0.35, phrase: 0.35, title: 0.4, incidental: 0.55, topicalRate: 4, property: 0.6, unknown: 1.2 };
 
 /** How much each kind counts before the question is considered. */
 export const KIND_WEIGHT: Record<Kind, number> = { guide: 1.2, fact: 1.08, lesson: 1.05, recipe: 0.86, lava: 0.95, model: 0.85, issue: 0.8, idea: 0.65, release: 0.78, page: 1 };
@@ -107,12 +109,13 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
       const term = findTerm(index, other);
       if (term >= 0) variants.push({ term, weight: TUNING.synonym });
     }
-    const best = own >= 0 ? idf(own) : Math.max(2, ...variants.map((variant) => idf(variant.term) * variant.weight));
+    // A word that no record has, such as "Netflix", tells the most: the question is about something else.
+    const best = own >= 0 ? idf(own) : variants.length > 0 ? Math.max(...variants.map((variant) => idf(variant.term) * variant.weight)) : Math.log(index.count) * TUNING.unknown;
     groups.push({ key: token.term, idf: token.part ? best * TUNING.part : best, variants });
     if (groups.length >= 24) break;
   }
   const vector = options.meaning ? embed(options.meaning.table, query.slice(0, 600)) : null;
-  if (groups.length === 0 && !vector) return { hits: [], confident: false, unknown };
+  if (groups.length === 0 && !vector) return { hits: [], confident: false, absent: [], unknown };
 
   const scores = new Float32Array(index.count);
   const covered = new Float32Array(index.count);
@@ -179,11 +182,25 @@ export function search(index: SearchIndex, card: (record: number) => Card, query
   const top = spread(hits, limit, Boolean(options.kinds && options.kinds.length === 1));
   const first = top.slice(0, 3);
   const sure = vector ? Math.max(...first.map((hit) => hit.like)) + Math.max(...first.map((hit) => hit.cover)) / 2 : Math.max(...first.map((hit) => hit.cover)) * 1.6;
-  return { hits: top, confident: sure >= SURE, unknown };
+  const contains = (word: string) => tokenize(word).every(({ term }) => first.some((hit) => hasTerm(index, hit.record, findTerm(index, term))));
+  const names = [...new Set(query.match(NAME) ?? [])].filter((name) => !contains(name));
+  const words = unknown.filter((entry) => entry.used === null && !names.some((name) => name.toLowerCase() === entry.word.toLowerCase())).map((entry) => entry.word);
+  const absent = [...names, ...words];
+  return { hits: top, confident: sure >= SURE && absent.length === 0, absent, unknown };
 }
 
-/** Set on the practice questions: every off-topic one stays below, and nearly every useful answer is above. */
-const SURE = 0.8;
+/** Set on the practice questions (see eval/README.md). */
+const SURE = 0.75;
+/** A capital inside a sentence marks a name: "print labels in Avery Design". */
+const NAME = /(?<=[a-z,;:'")]\s)[A-Z][a-z]{2,}\b/g;
+
+function hasTerm(index: SearchIndex, record: number, term: number): boolean {
+  if (term < 0) return false;
+  const end = index.wordOffsets[record + 1] ?? 0;
+  for (let i = index.wordOffsets[record] ?? 0; i < end; i += 1) if (index.words[i] === term) return true;
+  return false;
+}
+
 const NEAREST = 60;
 
 /** Adds the records closest in meaning, and mixes both scores: mostly the words, partly the meaning. */

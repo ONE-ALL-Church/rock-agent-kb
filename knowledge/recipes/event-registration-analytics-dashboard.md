@@ -8,7 +8,10 @@ areas:
 - data-views-reports
 - security-permissions
 level: advanced
-tested: '2026-07-13'
+written_for:
+- '17'
+- '18'
+reviewed: '2026-07-13'
 license: MIT
 code:
   url: https://github.com/ONE-ALL-Church/RockRMS-OA-Public/tree/8bbd478b31673f25d40fe31ce8ea492be91d16d4/Recipes/event-registration-analytics-dashboard

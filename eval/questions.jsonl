@@ -168,3 +168,33 @@
 {"id": "q168", "category": "offtopic", "style": "natural", "question": "How much money did the Johnson family give to our church last quarter?", "set": "test"}
 {"id": "q169", "category": "offtopic", "style": "keyword", "question": "Excel VLOOKUP across sheets", "set": "dev"}
 {"id": "q170", "category": "offtopic", "style": "natural", "question": "Where in Rock do I set up the drone delivery module for dropping off welcome gifts to visitors?", "set": "dev"}
+{"id": "x001", "set": "dev", "category": "offtopic", "question": "What is the capital of Australia?"}
+{"id": "x002", "set": "dev", "category": "offtopic", "question": "How do I center a div with CSS flexbox?"}
+{"id": "x003", "set": "dev", "category": "offtopic", "question": "Write a Python function that sorts a list of dictionaries by date"}
+{"id": "x004", "set": "dev", "category": "offtopic", "question": "Best way to cook a brisket in a smoker overnight"}
+{"id": "x005", "set": "dev", "category": "offtopic", "question": "How do I add a page break in Microsoft Word?"}
+{"id": "x006", "set": "dev", "category": "offtopic", "question": "Why does my iPhone battery drain so fast after the last update?"}
+{"id": "x007", "set": "dev", "category": "offtopic", "question": "Set up a Zoom webinar with breakout rooms"}
+{"id": "x008", "set": "dev", "category": "offtopic", "question": "How do I reset my Netflix password?"}
+{"id": "x009", "set": "dev", "category": "offtopic", "question": "Which Bible translation is easiest for teenagers to read?"}
+{"id": "x010", "set": "dev", "category": "offtopic", "question": "Give me three sermon illustrations about patience"}
+{"id": "x011", "set": "dev", "category": "offtopic", "question": "How do I tune a drum kit for worship music?"}
+{"id": "x012", "set": "dev", "category": "offtopic", "question": "What time does the Super Bowl start this year?"}
+{"id": "x013", "set": "dev", "category": "offtopic", "question": "Configure an nginx reverse proxy with a Let's Encrypt certificate"}
+{"id": "x014", "set": "dev", "category": "offtopic", "question": "Difference between a Roth IRA and a traditional IRA"}
+{"id": "x015", "set": "dev", "category": "offtopic", "question": "How do I export contacts from Salesforce to a CSV file?"}
+{"id": "x016", "set": "dev", "category": "offtopic", "question": "Mailchimp automation is not sending the welcome email"}
+{"id": "x017", "set": "dev", "category": "offtopic", "question": "Create a pivot table in Google Sheets"}
+{"id": "x018", "set": "dev", "category": "offtopic", "question": "How do I restore a deleted Slack channel?"}
+{"id": "x019", "set": "dev", "category": "offtopic", "question": "Our church copier says paper jam in tray two"}
+{"id": "x020", "set": "dev", "category": "offtopic", "question": "What is the best microphone for a pastor on a budget?"}
+{"id": "x021", "set": "dev", "category": "offtopic", "question": "Docker container cannot reach the host network on macOS"}
+{"id": "x022", "set": "dev", "category": "offtopic", "question": "How do I plan the volunteer rotation in Planning Center Services?"}
+{"id": "x023", "set": "dev", "category": "offtopic", "question": "Translate good morning into Portuguese"}
+{"id": "x024", "set": "dev", "category": "offtopic", "question": "Fix a leaking kitchen faucet"}
+{"id": "x025", "set": "dev", "category": "offtopic", "question": "Which visa do I need to travel to Kenya for a mission trip?"}
+{"id": "x026", "set": "dev", "category": "offtopic", "question": "How do I set up OBS to stream to YouTube and Facebook at once?"}
+{"id": "x027", "set": "dev", "category": "offtopic", "question": "QuickBooks bank reconciliation is off by one cent"}
+{"id": "x028", "set": "dev", "category": "offtopic", "question": "Terraform state file is locked"}
+{"id": "x029", "set": "dev", "category": "offtopic", "question": "What are good icebreaker games for a youth retreat?"}
+{"id": "x030", "set": "dev", "category": "offtopic", "question": "How do I print address labels in Avery Design and Print?"}

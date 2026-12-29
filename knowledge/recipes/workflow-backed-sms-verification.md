@@ -10,7 +10,10 @@ areas:
 - communications
 - lava
 level: advanced
-tested: '2026-07-10'
+written_for:
+- '17'
+- '18'
+reviewed: '2026-07-10'
 license: MIT
 code:
   url: https://github.com/ONE-ALL-Church/RockRMS-OA-Public/tree/7211f1d5a024a164fdf883575585fb23b6a79f5d/Recipes/workflow-backed-sms-verification

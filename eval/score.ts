@@ -3,7 +3,7 @@
  * knowledge base, and grades that were given without knowing which setup had
  * found a record. See eval/README.md.
  *
- * Usage: node eval/score.ts [dev|test] [--list]
+ * Usage: node eval/score.ts [dev|test] [--list] [--gate]
  */
 import { openBuild } from "../src/build/open.ts";
 import { readRows } from "../src/build/load.ts";
@@ -58,3 +58,14 @@ says it is sure, and is right  ${share(score.confident, score.useful)} of the us
 says it is sure, and is wrong  ${share(score.wrongly, score.questions - score.useful)} of the others
 off-topic questions refused    ${score.refused} of ${score.offTopic}
 time per search                ${(score.milliseconds / questions.length).toFixed(1)} ms`);
+
+// Results without a grade count as useless, so a good change can lower the numbers a little. A bad one lowers them a lot.
+if (process.argv.includes("--gate")) {
+  const problems = [
+    score.useful / score.questions < 0.6 ? "fewer than 60% of the questions find a useful record" : "",
+    score.ndcg / score.questions < 0.52 ? "the order of the results got worse" : "",
+    score.refused / score.offTopic < 0.88 ? "off-topic questions get confident answers" : "",
+  ].filter(Boolean);
+  for (const problem of problems) console.log(`${process.env.GITHUB_ACTIONS ? "::error::" : ""}The search got worse: ${problem}.`);
+  process.exitCode = problems.length > 0 ? 1 : 0;
+}

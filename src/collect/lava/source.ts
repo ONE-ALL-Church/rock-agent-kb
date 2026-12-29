@@ -5,6 +5,7 @@
  * the tags on GitHub. Nothing is built or run.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { areasInText } from "../../core/areas.ts";
@@ -48,6 +49,18 @@ export function chooseReleases(tags: readonly string[], oldest = OLDEST_LINE): R
     .sort((a, b) => compareVersionText(a.version, b.version));
 }
 
+function rockTags(): string[] {
+  return execFileSync("git", ["ls-remote", "--tags", "--refs", REPOSITORY], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 * 1024 * 1024 }).split("\n").map((line) => line.split("refs/tags/")[1] ?? "").filter(Boolean);
+}
+
+/** Changes when Rock has a new release to read, or when the reader itself changed. */
+export function sourceKey(): string {
+  const hash = createHash("sha256");
+  const folder = import.meta.dirname;
+  for (const file of [...readdirSync(folder).filter((name) => name.endsWith(".ts")).sort().map((name) => join(folder, name)), join(folder, "../../core/areas.ts")]) hash.update(readFileSync(file));
+  return `${chooseReleases(rockTags()).map((release) => release.tag).join(" ")} ${hash.digest("hex").slice(0, 16)}`;
+}
+
 export function readRockSource(folder: string, only?: readonly string[]): SourceFacts {
   const git = (...args: string[]) => execFileSync("git", ["-C", folder, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   mkdirSync(folder, { recursive: true });
@@ -58,8 +71,7 @@ export function readRockSource(folder: string, only?: readonly string[]): Source
     git("config", "remote.origin.partialclonefilter", "blob:none");
   }
   git("sparse-checkout", "set", "--no-cone", ...FOLDERS);
-  const tags = git("ls-remote", "--tags", "--refs", "origin").split("\n").map((line) => line.split("refs/tags/")[1] ?? "").filter(Boolean);
-  const releases = only ? only.map((tag) => ({ tag, version: normalizeVersion(tag) ?? tag, stable: !tag.includes("-") })) : chooseReleases(tags);
+  const releases = only ? only.map((tag) => ({ tag, version: normalizeVersion(tag) ?? tag, stable: !tag.includes("-") })) : chooseReleases(rockTags());
   if (releases.length === 0) throw new SourceError("No Rock release tags were found");
   const facts = releases.map((release) => {
     git("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", `refs/tags/${release.tag}:refs/tags/${release.tag}`);

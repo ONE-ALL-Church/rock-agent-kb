@@ -53,6 +53,7 @@ test("MCP: search answers briefly and says when it is not sure", { skip }, async
   assert.match(good, /id: [a-z-]+\//);
   assert.ok(good.length < 6000, `${good.length} characters`);
   assert.match(said(await call("kb_search", { query: "best sourdough starter recipe" })), /^No clear answer here/);
+  assert.match(said(await call("kb_search", { query: "How do I print address labels in Avery Design?" })), /No good match mentions "Avery"/);
   const typo = said(await call("kb_search", { query: "registraton template" }));
   assert.match(typo, /Read "registraton" as "registration"/);
 });

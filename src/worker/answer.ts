@@ -34,7 +34,7 @@ const NOTHING = "Nothing in this knowledge base answers that.";
 export async function answerSearch(store: Store, query: string, options: SearchOptions & { state?: string | null }): Promise<SearchAnswer> {
   const question = query.replace(/\s+/g, " ").trim();
   const { limit = 6 } = options;
-  const result = question ? store.search(question, { ...options, limit: options.state ? 60 : limit }) : { hits: browse(store, options), confident: true, unknown: [] };
+  const result = question ? store.search(question, { ...options, limit: options.state ? 60 : limit }) : { hits: browse(store, options), confident: true, absent: [], unknown: [] };
   const wanted = options.state?.toLowerCase();
   const hits = (wanted ? result.hits.filter((hit) => hit.card.facts.state?.toLowerCase().includes(wanted)) : result.hits).slice(0, limit);
   if (hits.length === 0) return { text: `${NOTHING} ${advice(question)}`, found: 0, confident: false, cards: [] };
@@ -42,7 +42,7 @@ export async function answerSearch(store: Store, query: string, options: SearchO
   const spelling = result.unknown.filter((entry) => entry.used).map((entry) => `"${entry.word}" as "${entry.used}"`);
   const head = result.confident
     ? `${hits.length} result${hits.length === 1 ? "" : "s"}${question ? ` for "${shorten(question, 80)}"` : ""}. Use kb_fetch with an id to read one in full.`
-    : `No clear answer here for "${shorten(question, 80)}". The closest records follow. Treat them as leads, and say so if none of them fits. ${advice(question)}`;
+    : `No clear answer here for "${shorten(question, 80)}".${result.absent.length > 0 ? ` No good match mentions ${result.absent.slice(0, 3).map((word) => `"${word}"`).join(" or ")}.` : ""} The closest records follow. Treat them as leads, and say so if none of them fits. ${advice(question)}`;
   const lines = hits.map((hit, i) => `${i + 1}. [${KIND_NAMES[hit.card.kind]}] ${hit.card.title}\n   id: ${hit.card.id}${passages[i] ? `\n   ${passages[i]}` : ""}\n   ${factLine(hit.card)} · ${hit.card.url}`);
   const upgrade = /\b(?:upgrad|from v?\d{2}|between v?\d{2}|jump\w* (?:straight )?to)\b/i.test(question) && /\d{2}/.test(question) ? "\n\nFor a full list of changes between two releases, use kb_upgrade." : "";
   return {

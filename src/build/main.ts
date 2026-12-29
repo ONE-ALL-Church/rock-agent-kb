@@ -35,7 +35,7 @@ const lava = JSON.stringify(lavaFacts(data));
 const changes = JSON.stringify(changeList(data));
 
 const hash = createHash("sha256");
-for (const part of [index, cardText, lava, changes, ...records.map((record) => record.text)]) hash.update(part);
+for (const part of [index, cardText, vectors, lava, changes, ...records.map((record) => record.text)]) hash.update(part);
 const newest = (rows: readonly { version: string; product?: string }[]) => rows.filter((row) => row.product !== "mobile").map((row) => row.version).sort(compareVersionText).at(-1) ?? "";
 const days = join(DATA, "collected.json");
 const collected = existsSync(days) ? (JSON.parse(readFileSync(days, "utf8")) as Record<string, string>) : {};

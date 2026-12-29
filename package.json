@@ -4,9 +4,26 @@
   "private": true,
   "type": "module",
   "description": "A small, fast knowledge service for AI agents that work with Rock RMS.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "SEE LICENSE IN NOTICE",
+  "homepage": "https://rock-agent-kb.oneandall.church",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ONE-ALL-Church/rock-agent-kb.git"
+  },
   "engines": {
     "node": ">=24"
+  },
+  "scripts": {
+    "data": "git fetch --quiet --depth 1 https://github.com/ONE-ALL-Church/rock-agent-kb.git data && mkdir -p data && git archive FETCH_HEAD | tar -x -C data",
+    "collect": "node src/collect/cli.ts",
+    "knowledge": "node src/build/knowledge.ts",
+    "types": "tsc",
+    "build": "node src/build/main.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "score": "node eval/score.ts",
+    "try": "node src/check/try.ts",
+    "check": "npm run knowledge && npm run types && npm run build && npm test && npm run score -- --gate && npm run try",
+    "dev": "wrangler dev --local"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",
