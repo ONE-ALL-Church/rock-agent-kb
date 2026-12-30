@@ -2,16 +2,39 @@
  * Asks a running service real questions and fails when an answer is wrong.
  * The publish workflow runs it after every deployment, and rolls back when it fails.
  *
- * Usage: node src/check/live.ts https://rock-agent-kb.oneandall.church [expected build version]
+ * Usage: node src/check/live.ts https://rock-agent-kb.oneandall.church [expected build] [seconds to wait for it]
  */
 export {};
 
-const [base = "http://127.0.0.1:8787", expected] = process.argv.slice(2);
+const [base = "http://127.0.0.1:8787", expected, seconds = "120"] = process.argv.slice(2);
 const site = base.replace(/\/$/, "");
 const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": "rock-kb-check", "mcp-protocol-version": "2025-06-18" };
 
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const patience = Date.now() + Number(seconds) * 1000;
+let older = 0;
+
+/**
+ * A new deployment reaches Cloudflare's servers one by one, so for a moment an older build can still answer.
+ * Such an answer says nothing about the new build, and the question is asked again. An error page of Cloudflare counts at once.
+ */
+async function ask(path: string, init: RequestInit): Promise<Response> {
+  for (;;) {
+    const response = await fetch(`${site}${path}`, { ...init, redirect: "manual", signal: AbortSignal.timeout(15_000) });
+    const build = response.headers.get("x-rock-kb-build");
+    if (!expected || build === expected || (!build && response.status >= 500)) return response;
+    await response.body?.cancel();
+    if (Date.now() > patience) {
+      console.log(`After ${seconds} seconds, ${build ?? "an older build"} still answers, not ${expected}`);
+      process.exit(1);
+    }
+    older += 1;
+    await pause(1000);
+  }
+}
+
 async function mcp(method: string, params: unknown, path = "/mcp"): Promise<Record<string, any>> {
-  const response = await fetch(`${site}${path}`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(15_000) });
+  const response = await ask(path, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
   const text = await response.text();
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${text.slice(0, 200)}`);
   const message = JSON.parse(text.startsWith("{") ? text : (/^data: (.*)$/m.exec(text)?.[1] ?? "{}")) as { result?: Record<string, any>; error?: { message: string } };
@@ -27,7 +50,7 @@ async function tool(name: string, args: Record<string, unknown>): Promise<string
 }
 
 const get = async (path: string, accept = "application/json") => {
-  const response = await fetch(`${site}${path}`, { headers: { accept, "user-agent": "rock-kb-check" }, redirect: "manual", signal: AbortSignal.timeout(15_000) });
+  const response = await ask(path, { headers: { accept, "user-agent": "rock-kb-check" } });
   return { status: response.status, text: await response.text(), headers: response.headers };
 };
 
@@ -66,16 +89,6 @@ const CHECKS: Record<string, () => Promise<void>> = {
   "serves the download": async () => must((await get("/download/rock-kb.jsonl.gz", "*/*")).status === 200, "the download is missing"),
 };
 
-/** A new deployment takes a moment to reach every place. */
-async function waitFor(version: string): Promise<void> {
-  for (let i = 0; i < 20; i += 1) {
-    const live = await get("/status").then(({ text }) => (JSON.parse(text) as { version?: string }).version, () => undefined);
-    if (live === version) return;
-    await new Promise((resolve) => setTimeout(resolve, 3000));
-  }
-}
-if (expected) await waitFor(expected);
-
 let failures = 0;
 for (const [name, check] of Object.entries(CHECKS)) {
   const started = performance.now();
@@ -88,11 +101,12 @@ for (const [name, check] of Object.entries(CHECKS)) {
       break;
     } catch (error) {
       problem = error instanceof Error ? error.message : String(error);
-      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (attempt === 0) await pause(1500);
     }
   }
   if (problem) failures += 1;
   console.log(`${problem ? "FAIL" : "ok  "} ${name} (${Math.round(performance.now() - started)} ms)${problem ? `: ${problem}` : ""}`);
 }
+if (older > 0) console.log(`${older} answer${older === 1 ? "" : "s"} still came from an older build, and the question was asked again`);
 console.log(`${Object.keys(CHECKS).length - failures} of ${Object.keys(CHECKS).length} checks passed`);
 process.exitCode = failures > 0 ? 1 : 0;

@@ -24,6 +24,7 @@ The first version searched a database for every question. It failed when more th
 - An endpoint for clients that expect tools named `search` and `fetch`.
 - A web page for every record, and a website with a search.
 - The public sources are read, checked, and published every day. A bad release goes back by itself.
+- Every answer names its build in the header `x-rock-kb-build`.
 
 ### Fixed
 

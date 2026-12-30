@@ -25,11 +25,11 @@ export function createApp(parts: Parts): App {
       const url = new URL(request.url);
       try {
         store ??= new Store(parts, (path) => env.ASSETS.fetch(`https://assets.local${path}`));
-        return withHeaders(await route(request, url, { env, store }));
+        return withHeaders(await route(request, url, { env, store }), parts.meta.version);
       } catch (error) {
         // The address can hold a question, so only its first part is logged.
         console.error("request failed", url.pathname.split("/").slice(0, 2).join("/").slice(0, 40), forLog(error));
-        return withHeaders(json({ error: "Something went wrong here. Try again in a moment." }, 500));
+        return withHeaders(json({ error: "Something went wrong here. Try again in a moment." }, 500), parts.meta.version);
       }
     },
   };
@@ -153,9 +153,10 @@ function json(value: unknown, status = 200, headers: Record<string, string> = {}
   return new Response(JSON.stringify(value, null, 2), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
 }
 
-/** Public and read-only, so any website may call it. Pages may load nothing from elsewhere. */
-function withHeaders(response: Response): Response {
+/** Public and read-only, so any website may call it. Pages may load nothing from elsewhere. Each answer names its build. */
+function withHeaders(response: Response, build: string): Response {
   const headers = new Headers(response.headers);
+  headers.set("x-rock-kb-build", build);
   headers.set("access-control-allow-origin", "*");
   headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
   headers.set("access-control-allow-headers", "accept, authorization, content-type, last-event-id, mcp-method, mcp-name, mcp-protocol-version, mcp-session-id");
