@@ -269,6 +269,13 @@ test("limits and hidden files", { skip }, async () => {
   assert.match((await get("/api/search?q=label")).headers.get("vary") ?? "", /accept/);
 });
 
+test("every answer names its build", { skip }, async () => {
+  const { version } = JSON.parse(readFileSync("dist/meta.json", "utf8")) as { version: string };
+  const broken: Env = { ...env, ASSETS: { fetch: () => Promise.reject(new Error("no files")) } };
+  const answers = [get("/health"), get("/"), get("/r/%236919"), get("/nothing/here"), get("/mcp", { accept: "text/html" }), post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }), post("/submit", {}), get("/", {}, broken)];
+  for (const answer of await Promise.all(answers)) assert.equal(answer.headers.get("x-rock-kb-build"), version, `status ${answer.status}`);
+});
+
 test("every call in one message counts, and one home counts once", { skip }, async () => {
   const keys: string[] = [];
   const counting: Env = { ...env, LIMIT: { limit: async ({ key }) => ({ success: keys.push(key) <= 2 }) } };

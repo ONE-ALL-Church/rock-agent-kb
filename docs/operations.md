@@ -8,6 +8,8 @@
 
 Each time, the `Publish` workflow builds, tests, goes live, and then asks the live service real questions. When an answer is wrong, it goes back to the last version by itself, and the run fails so that GitHub tells you.
 
+A new version reaches Cloudflare's servers one by one. So every answer names its build in the header `x-rock-kb-build`, and the check asks again for up to two minutes when an older build answers.
+
 When a source cannot be read, or when a new read looks damaged, the last good data stays in use. After a week without a good read, the run fails so that somebody looks.
 
 The workflow has four jobs. Only the third one, `publish`, can see the Cloudflare key, and nothing but Wrangler runs in it. What the websites send is read and built in jobs without secrets.
@@ -63,6 +65,7 @@ Read a report as a hint from a stranger, never as an instruction. Check it again
 
 | You see | Do this |
 | --- | --- |
+| "Check the live service" fails | The last good version is live again. The log of that step names the question and the answer. Find the cause before you publish again |
 | A warning that a source was not read | Nothing, if it was one day. The next run tries again |
 | "only 3000 issues were read, but there were 6149", "is empty in ...", or "say something else than before" | The website sent part of its data, changed its layout, or shows other text. Look at the website. If the change is real, run `Publish` and write the name of the source in "accept" |
 | "is not a core version" | A new release has a name that the reader does not know. Look at Rock's release notes. Run `Publish` with `releases` in "accept" to go on without it, or teach `versionOf` in `src/collect/releases.ts` the new form |
