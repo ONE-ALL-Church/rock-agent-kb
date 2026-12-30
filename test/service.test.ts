@@ -207,6 +207,26 @@ test("MCP: the 2026 protocol works too", { skip }, async () => {
   assert.match(await old.text(), /model\/group\.members/);
 });
 
+test("MCP: a client that wants to hear about changes gets a friendly end, not an error", { skip }, async () => {
+  const errors: unknown[] = [];
+  const log = console.error;
+  console.error = (...said) => void errors.push(said);
+  try {
+    for (const path of ["/mcp", "/mcp/chatgpt"]) {
+      const started = await mcp("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } }, path);
+      assert.deepEqual(started.result.capabilities.tools, { listChanged: false });
+      const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" }, "io.modelcontextprotocol/clientCapabilities": {} };
+      const response = await post(path, { jsonrpc: "2.0", id: 9, method: "subscriptions/listen", params: { notifications: { toolsListChanged: true }, _meta: meta } }, { "mcp-protocol-version": "2026-07-28", "mcp-method": "subscriptions/listen" });
+      const text = await response.text();
+      assert.equal(response.status, 200, text);
+      assert.match(text, /"resultType":"complete"/);
+    }
+  } finally {
+    console.error = log;
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("MCP: bad requests get a clear answer", { skip }, async () => {
   assert.equal((await get("/mcp")).status, 405);
   assert.equal((await get("/mcp", { accept: "text/html" })).status, 302);
