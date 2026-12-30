@@ -1,0 +1,26 @@
+name: A wrong, old, or missing answer
+description: Tell us what the knowledge base gets wrong.
+labels: [answer]
+body:
+  - type: markdown
+    attributes:
+      value: This page is public. Do not write names, settings, addresses, or data of your church here.
+  - type: input
+    id: record
+    attributes:
+      label: Id of the record, or the question you asked
+      placeholder: issue/6919
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong, and how do you know?
+      description: A public source helps, such as a page of Rock's documentation, a release note, or a line in Rock's source code.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rock version
+      placeholder: "19.4"

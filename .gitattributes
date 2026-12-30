@@ -1,2 +1,4 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+* text=auto eol=lf
+*.bin binary
+meaning/tokens.txt linguist-generated
+package-lock.json linguist-generated

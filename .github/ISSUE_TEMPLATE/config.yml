@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A question about Rock itself
+    url: https://community.rockrms.com/ask
+    about: The Rock community answers questions about using Rock.
+  - name: A bug in Rock
+    url: https://github.com/SparkDevNetwork/Rock/issues
+    about: Report bugs in Rock to the Rock team.

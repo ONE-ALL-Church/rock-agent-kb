@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rock Agent Knowledge Base</title>
+<meta name="description" content="Public knowledge about Rock RMS for AI agents: known bugs and fixes, upgrade changes, Lava merge fields, the data model, and lessons from churches.">
+<link rel="canonical" href="https://rock-agent-kb.oneandall.church/">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><a href="/">Rock Agent Knowledge Base</a><nav><a href="#connect">Connect</a><a href="#share">Share</a><a href="https://github.com/ONE-ALL-Church/rock-agent-kb">GitHub</a></nav></header>
+<main>
+<section class="intro">
+<h1>What Rock's documentation does not tell your AI agent</h1>
+<p>Known bugs and the release that fixes them. What changes in an upgrade. The exact Lava fields of every block. What other churches learned the hard way. Free, public, and without sign-in.</p>
+<form id="search" role="search" action="/api/search" method="get">
+<label for="q">Ask a question about Rock RMS</label>
+<div class="row"><input id="q" name="q" type="search" autocomplete="off" maxlength="400" placeholder="Is there a bug with check-in labels in 19.4?" required><button type="submit">Search</button></div>
+</form>
+<p class="examples">Try: <a href="/?q=registration+payment+plan+bug">registration payment plan bug</a> <a href="/?q=Group.Members">Group.Members</a> <a href="/?q=merge+fields+in+Content+Channel+View">merge fields in Content Channel View</a></p>
+<div id="results" aria-live="polite"></div>
+</section>
+
+<section id="connect">
+<h2>Connect your agent</h2>
+<p>The address is <code>https://rock-agent-kb.oneandall.church/mcp</code>. There is no key and no account.</p>
+<div class="cards">
+<article><h3>Claude Code</h3><pre><code>claude mcp add --transport http rock-kb https://rock-agent-kb.oneandall.church/mcp</code></pre></article>
+<article><h3>Claude on the web and desktop</h3><p>Settings, Connectors, Add custom connector. Paste the address.</p><pre><code>https://rock-agent-kb.oneandall.church/mcp</code></pre></article>
+<article><h3>Codex</h3><pre><code>codex mcp add rock-kb --url https://rock-agent-kb.oneandall.church/mcp</code></pre></article>
+<article><h3>ChatGPT desktop</h3><p>Settings, MCP servers, Add server, Streamable HTTP. Paste the address.</p><pre><code>https://rock-agent-kb.oneandall.church/mcp</code></pre></article>
+<article><h3>Cursor</h3><p>In <code>.cursor/mcp.json</code>:</p><pre><code>{ "mcpServers": { "rock-kb": { "url": "https://rock-agent-kb.oneandall.church/mcp" } } }</code></pre></article>
+<article><h3>VS Code</h3><p>In <code>.vscode/mcp.json</code>:</p><pre><code>{ "servers": { "rock-kb": { "type": "http", "url": "https://rock-agent-kb.oneandall.church/mcp" } } }</code></pre></article>
+<article><h3>Gemini CLI</h3><pre><code>gemini mcp add --transport http rock-kb https://rock-agent-kb.oneandall.church/mcp</code></pre></article>
+<article><h3>Without MCP</h3><pre><code>curl "https://rock-agent-kb.oneandall.church/api/search?q=merge+two+people&amp;format=text"</code></pre></article>
+</div>
+<p>If a client needs tools that are named <code>search</code> and <code>fetch</code>, such as a research connector, use <code>https://rock-agent-kb.oneandall.church/mcp/chatgpt</code>.</p>
+<p>Then add <a href="/agents.md">these lines</a> to your project's <code>AGENTS.md</code> or <code>CLAUDE.md</code>, so that the agent knows when to use it. There is also a short <a href="/skill/SKILL.md">skill</a>.</p>
+</section>
+
+<section>
+<h2>What is in it</h2>
+<table>
+<thead><tr><th>Kind</th><th>Where it comes from</th><th class="number">Records</th></tr></thead>
+<tbody>
+<tr><td>Issues</td><td>Every report in Rock's public trackers, matched to the release that fixes it</td><td class="number" data-count="issue"></td></tr>
+<tr><td>Releases</td><td>Rock's release notes, one record per change</td><td class="number" data-count="release"></td></tr>
+<tr><td>Lava</td><td>Merge fields, filters, and commands, read from Rock's source code</td><td class="number" data-count="lava"></td></tr>
+<tr><td>Data model</td><td>Every entity and property, read from Rock's source code</td><td class="number" data-count="model"></td></tr>
+<tr><td>Guides and facts</td><td>Written by AI from cited sources</td><td class="number" data-count="guide fact"></td></tr>
+<tr><td>Lessons and recipes</td><td>Shared by churches, here and on Rock's community site</td><td class="number" data-count="lesson recipe"></td></tr>
+<tr><td>Ideas</td><td>Feature requests and their status</td><td class="number" data-count="idea"></td></tr>
+<tr><td>Official pages</td><td>Links to Rock's own documentation</td><td class="number" data-count="page"></td></tr>
+</tbody>
+</table>
+<p id="fresh"></p>
+<p>Every answer names its source and how far you can trust it. For how a feature works, Rock's <a href="https://community.rockrms.com/documentation">own documentation</a> comes first.</p>
+</section>
+
+<section>
+<h2>Your privacy</h2>
+<p>Questions are not stored. The service counts which tools are used, with the topic, the number of results, whether the answer was a sure one, and the kind of program that asks. It keeps a report only when you send one. It holds public information only. Do not put names, settings, or data of your church in a question or a report.</p>
+</section>
+
+<section id="share">
+<h2>Share what you learned</h2>
+<p>A lesson or recipe is one small text file. <a href="https://github.com/ONE-ALL-Church/rock-agent-kb/blob/main/CONTRIBUTING.md">See how to add yours</a>, or <a href="https://github.com/ONE-ALL-Church/rock-agent-kb/issues/new/choose">report a wrong answer</a>. You can also <a href="/download/rock-kb.jsonl.gz">download everything</a> for use without a connection.</p>
+</section>
+</main>
+<footer><p>Made by ONE&amp;ALL Church for the Rock community. It is not an official Rock RMS service. <a href="/llms.txt">For agents</a> · <a href="/status">Status</a> · <a href="https://github.com/ONE-ALL-Church/rock-agent-kb/blob/main/NOTICE">Licence</a></p></footer>
+</body>
+</html>
