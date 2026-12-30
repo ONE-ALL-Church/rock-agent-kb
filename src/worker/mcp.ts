@@ -30,7 +30,7 @@ export type McpEndpoint = "standard" | "plain";
 
 /** Handles one MCP request. `run` counts the call and gives the tool what it needs. */
 export async function handleMcp(request: Request, endpoint: McpEndpoint, version: string, run: RunTool, onError: (error: Error) => void): Promise<Response> {
-  const handler: McpHttpHandler = createMcpHandler(() => (endpoint === "plain" ? plainServer(version, run) : standardServer(version, run)), { legacy: "stateless", maxSubscriptions: 0, onerror: onError });
+  const handler: McpHttpHandler = createMcpHandler(() => (endpoint === "plain" ? plainServer(version, run) : standardServer(version, run)), { legacy: "stateless", onerror: onError });
   if (request.method !== "POST") return handler.fetch(request);
   const refuse = (status: number, code: number, message: string) => Response.json({ jsonrpc: "2.0", id: null, error: { code, message } }, { status });
   // Read the message here, so that old tool names and nearly right arguments can be put right.
@@ -56,10 +56,12 @@ function sameName(request: Request, message: unknown): Request {
   return new Request(request.url, { method: request.method, headers });
 }
 
+/** The tools change only with a new version, so there is nothing to listen for. The library promises changes unless told otherwise. */
+const CAPABILITIES = { tools: { listChanged: false } };
 const CACHE = { "tools/list": { ttlMs: HOUR, cacheScope: "public" as const }, "server/discover": { ttlMs: HOUR, cacheScope: "public" as const } };
 
 function standardServer(version: string, run: RunTool): McpServer {
-  const server = new McpServer({ name: "rock-kb", title: "Rock Agent Knowledge Base", version }, { instructions: INSTRUCTIONS, cacheHints: CACHE });
+  const server = new McpServer({ name: "rock-kb", title: "Rock Agent Knowledge Base", version }, { capabilities: CAPABILITIES, instructions: INSTRUCTIONS, cacheHints: CACHE });
   for (const tool of TOOLS) {
     server.registerTool(
       tool.name,
@@ -76,7 +78,7 @@ function toResult(answer: Answer): CallToolResult {
 
 /** `search` and `fetch` with the exact shapes that OpenAI documents for its connectors. */
 function plainServer(version: string, run: RunTool): McpServer {
-  const server = new McpServer({ name: "rock-kb", title: "Rock Agent Knowledge Base", version }, { instructions: PLAIN_INSTRUCTIONS, cacheHints: CACHE });
+  const server = new McpServer({ name: "rock-kb", title: "Rock Agent Knowledge Base", version }, { capabilities: CAPABILITIES, instructions: PLAIN_INSTRUCTIONS, cacheHints: CACHE });
   const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   const find = (name: string) => TOOLS.find((tool) => tool.name === name) as Tool;
   const both = (value: Record<string, unknown>): CallToolResult => ({ structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] });
